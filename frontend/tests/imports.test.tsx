@@ -718,6 +718,44 @@ it("keeps readiness and confirmation aligned until all mappings and reasons are 
   root.unmount();
 });
 
+it("clears typed audit reasons when another job is opened and shows a failed page turn", async () => {
+  const api = mockImportApi();
+  let failPages = false;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (failPages && path.includes("offset=50"))
+      return new Response(JSON.stringify({ error: { message: "Too many requests" } }), { status: 429 });
+    const second = path.includes("/job-2");
+    const body = await (await api(path.replace("/job-2", "/job-1"), init)).json();
+    if (path.endsWith("/imports")) body.items.push({ ...job, id: "job-2" });
+    if (/\/job-\d$/.test(path))
+      Object.assign(body, { issueCount: 60, job: { ...body.job, id: second ? "job-2" : "job-1" } });
+    return new Response(JSON.stringify(body));
+  });
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(<Imports language="en" />));
+  await openJob();
+  const reasons = () => Array.from(document.querySelectorAll<HTMLTextAreaElement>("[data-import-reason]"));
+  expect(new Set(reasons().map((field) => field.dataset.importReason))).toEqual(
+    new Set(["zero", "aggregate", "embryos"]),
+  );
+  for (const field of reasons()) await fill(field, "Reason for the first job");
+  const jobs = Array.from(document.querySelectorAll<HTMLButtonElement>("button[aria-current='true']"));
+  await act(async () => (jobs.at(-1)!.nextElementSibling as HTMLButtonElement).click());
+  await flush();
+  expect(reasons().map((field) => field.value)).toEqual(reasons().map(() => ""));
+
+  failPages = true;
+  const next = Array.from(document.querySelectorAll<HTMLButtonElement>(".import-page__pager button")).filter(
+    (button) => button.textContent === "→" && !button.disabled,
+  );
+  expect(next).toHaveLength(1);
+  await act(async () => next[0].click());
+  await flush();
+  expect(document.body.textContent).toContain("Too many requests");
+  root.unmount();
+});
+
 it("shows committed fish status and guarded rollback actions", async () => {
   const fetchMock = mockImportApi("committed");
   vi.stubGlobal(

@@ -95,7 +95,17 @@ export function Imports({ language }: { language: Language }) {
       onNewJob() {
         setSiteMappings({});
         setDonorMappings({});
+        // Reasons go into the audit log, so one typed for the previous job must not carry over.
         setZeroBypassReason("");
+        setAggregateWarningReason("");
+        setEmbryoWarningReason("");
+        setBulkBypassReason("");
+        setRevertReason("");
+      },
+      onPaged() {
+        setSelectedIssueIds([]);
+        setEditing(null);
+        setInterpretation(null);
       },
       onJobLoaded({ fishStatuses }) {
         setSelectedIssueIds([]);
@@ -242,6 +252,10 @@ export function Imports({ language }: { language: Language }) {
     : [];
   const importReady = Boolean(mappingRequirements && importChecks.every((check) => check.ready));
   const workflowRef = useRef<HTMLElement>(null);
+  function turnPage(load: Promise<void>) {
+    setError("");
+    void load.catch((cause: Error) => setError(cause.message));
+  }
   function changeStep(next: number) {
     workflow.setStep(next);
     window.requestAnimationFrame(() => {
@@ -1524,7 +1538,7 @@ export function Imports({ language }: { language: Language }) {
                         <div className="import-page__pager">
                           <button
                             disabled={resultOffset === 0}
-                            onClick={() => void workflow.loadResult(detail.job.id, Math.max(0, resultOffset - 50))}
+                            onClick={() => turnPage(workflow.loadResult(detail.job.id, Math.max(0, resultOffset - 50)))}
                           >
                             ←
                           </button>
@@ -1533,7 +1547,7 @@ export function Imports({ language }: { language: Language }) {
                           </span>
                           <button
                             disabled={resultOffset + importResult.items.length >= importResult.total}
-                            onClick={() => void workflow.loadResult(detail.job.id, resultOffset + 50)}
+                            onClick={() => turnPage(workflow.loadResult(detail.job.id, resultOffset + 50))}
                           >
                             →
                           </button>
@@ -1581,7 +1595,7 @@ export function Imports({ language }: { language: Language }) {
                             <button
                               disabled={structureOffset === 0}
                               onClick={() =>
-                                void workflow.loadStructure(detail.job.id, Math.max(0, structureOffset - 50))
+                                turnPage(workflow.loadStructure(detail.job.id, Math.max(0, structureOffset - 50)))
                               }
                             >
                               ←
@@ -1592,7 +1606,7 @@ export function Imports({ language }: { language: Language }) {
                             </span>
                             <button
                               disabled={structureOffset + historicalStructure.items.length >= historicalStructure.total}
-                              onClick={() => void workflow.loadStructure(detail.job.id, structureOffset + 50)}
+                              onClick={() => turnPage(workflow.loadStructure(detail.job.id, structureOffset + 50))}
                             >
                               →
                             </button>
@@ -1939,15 +1953,15 @@ export function Imports({ language }: { language: Language }) {
                   <p className="muted">{th ? "ไม่มีประเด็นในหน้านี้" : "No issues on this page."}</p>
                 )}
                 <div className="import-page__pager">
-                  <button disabled={issueOffset === 0} onClick={() => void workflow.pageIssues(-1)}>
+                  <button disabled={busy || issueOffset === 0} onClick={() => turnPage(workflow.pageIssues(-1))}>
                     ←
                   </button>
                   <span>
                     {issues.length ? `${issueOffset + 1}–${issueOffset + issues.length}` : th ? "0 ประเด็น" : "0 issues"}
                   </span>
                   <button
-                    disabled={issueOffset + issues.length >= detail.issueCount}
-                    onClick={() => void workflow.pageIssues(1)}
+                    disabled={busy || issueOffset + issues.length >= detail.issueCount}
+                    onClick={() => turnPage(workflow.pageIssues(1))}
                   >
                     →
                   </button>
@@ -2077,7 +2091,7 @@ export function Imports({ language }: { language: Language }) {
                     </article>
                   ))}
                   <div className="import-page__pager">
-                    <button disabled={recordOffset === 0} onClick={() => void workflow.pageRecords(-1)}>
+                    <button disabled={busy || recordOffset === 0} onClick={() => turnPage(workflow.pageRecords(-1))}>
                       ←
                     </button>
                     {!records.length && (
@@ -2095,8 +2109,8 @@ export function Imports({ language }: { language: Language }) {
                           : "0 records"}
                     </span>
                     <button
-                      disabled={recordOffset + records.length >= detail.recordCount}
-                      onClick={() => void workflow.pageRecords(1)}
+                      disabled={busy || recordOffset + records.length >= detail.recordCount}
+                      onClick={() => turnPage(workflow.pageRecords(1))}
                     >
                       →
                     </button>
@@ -2199,7 +2213,7 @@ export function Imports({ language }: { language: Language }) {
           <div className="import-page__pager">
             <button
               disabled={deferredOffset === 0}
-              onClick={() => void workflow.loadDeferred(Math.max(0, deferredOffset - 50))}
+              onClick={() => turnPage(workflow.loadDeferred(Math.max(0, deferredOffset - 50)))}
             >
               ←
             </button>
@@ -2208,7 +2222,7 @@ export function Imports({ language }: { language: Language }) {
             </span>
             <button
               disabled={deferredOffset + deferredFields.length >= deferredTotal}
-              onClick={() => void workflow.loadDeferred(deferredOffset + 50)}
+              onClick={() => turnPage(workflow.loadDeferred(deferredOffset + 50))}
             >
               →
             </button>
