@@ -1106,3 +1106,6 @@ def test_import_result_counts_every_row_of_a_job_that_cannot_be_reverted(import_
         job_id,
     )
     assert written > 0 and counts["fish_observation"] == written
+    refused = client.post(f"/api/v1/imports/{job_id}/revert", json={"revision": 2, "reason": "Linked by mistake"})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "revert_unsupported", refused.text
+    assert client.get(f"/api/v1/imports/{job_id}").json()["job"]["status"] == "committed"

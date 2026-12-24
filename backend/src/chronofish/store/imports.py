@@ -2557,6 +2557,9 @@ class ImportRepository:
                     ),
                 )
                 return {"jobId": job_id, "status": "reverted", "revision": revision + 1}
+            if self._rollback_manifest(connection, job_id, "createdIds"):
+                # A template commit without a manifest changed existing rows, which the target-based revert cannot undo.
+                raise APIError(409, "revert_unsupported", "This import changed existing records and cannot be reverted")
             targets = [
                 dict(row)
                 for row in connection.execute(
