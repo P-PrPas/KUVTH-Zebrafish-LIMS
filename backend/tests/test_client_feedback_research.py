@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from conftest import read_all
 from fastapi import Request
 from test_experiments import create_batch, headers
 from test_fish import setup_eligible_embryo
@@ -110,7 +111,7 @@ def test_sick_requires_its_own_note_and_disability_survives_a_healthy_observatio
 def test_embryo_disability_is_inherited_on_promotion(client, write_headers):
     embryo = setup_eligible_embryo(client, write_headers)
     observation = next(
-        o for o in client.app.state.store.snapshot().observations.values() if o["embryoId"] == embryo["id"]
+        o for o in read_all(client.app.state.store).observations.values() if o["embryoId"] == embryo["id"]
     )
     corrected = client.patch(
         f"/api/v1/observations/embryo/{observation['id']}",
@@ -136,7 +137,7 @@ def test_embryo_disability_is_inherited_on_promotion(client, write_headers):
     )
     assert later.json()["results"][0]["status"] == "created", later.text
     saved_id = later.json()["results"][0]["id"]
-    assert client.app.state.store.snapshot().observations[saved_id]["condition"] == "NORMAL"
+    assert read_all(client.app.state.store).observations[saved_id]["condition"] == "NORMAL"
     checkpoint = client.get(f"/api/v1/injection-lots/{embryo['injectionLotId']}/checkpoints/stage_27_6D").json()
     assert checkpoint["embryos"][0]["defaultCondition"] == "ABNORMAL"
     assert checkpoint["embryos"][0]["isDisabled"] is True
@@ -153,7 +154,7 @@ def test_embryo_disability_is_inherited_on_promotion(client, write_headers):
 @pytest.mark.parametrize("action", ["correct", "delete"])
 def test_fixing_source_embryo_abnormal_clears_promoted_fish(client, write_headers, action):
     embryo = setup_eligible_embryo(client, write_headers, condition="ABNORMAL")
-    source = next(o for o in client.app.state.store.snapshot().observations.values() if o["embryoId"] == embryo["id"])
+    source = next(o for o in read_all(client.app.state.store).observations.values() if o["embryoId"] == embryo["id"])
     promoted = client.post(
         "/api/v1/promotions",
         headers=headers(write_headers, 850),
@@ -172,7 +173,7 @@ def test_fixing_source_embryo_abnormal_clears_promoted_fish(client, write_header
     else:
         response = client.delete(path, headers=headers(write_headers, 851), params={"reason": "Entry error"})
         assert response.status_code == 204, response.text
-    state = client.app.state.store.snapshot()
+    state = read_all(client.app.state.store)
     assert state.entities["embryos"][embryo["id"]]["isDisabled"] is False
     fish = client.get(f"/api/v1/fish/{fish_id}").json()
     assert fish["isDisabled"] is False
@@ -262,7 +263,7 @@ def test_fixing_source_fish_abnormal_clears_current_disability(client, write_hea
 @pytest.mark.parametrize("later_condition", ["NORMAL", "ABNORMAL"])
 def test_only_remaining_recorded_evidence_determines_disability(client, write_headers, later_condition):
     embryo = setup_eligible_embryo(client, write_headers, condition="ABNORMAL")
-    source = next(o for o in client.app.state.store.snapshot().observations.values() if o["embryoId"] == embryo["id"])
+    source = next(o for o in read_all(client.app.state.store).observations.values() if o["embryoId"] == embryo["id"])
     later = client.post(
         "/api/v1/observations/embryo",
         headers=headers(write_headers, 870),
@@ -280,7 +281,7 @@ def test_only_remaining_recorded_evidence_determines_disability(client, write_he
         },
     )
     assert later.json()["results"][0]["status"] == "created", later.text
-    assert client.app.state.store.snapshot().entities["embryos"][embryo["id"]]["isDisabled"] is True
+    assert read_all(client.app.state.store).entities["embryos"][embryo["id"]]["isDisabled"] is True
     fixed = client.patch(
         f"/api/v1/observations/embryo/{source['id']}",
         headers=headers(write_headers, 871),
@@ -291,7 +292,7 @@ def test_only_remaining_recorded_evidence_determines_disability(client, write_he
     )
     assert fixed.status_code == 200, fixed.text
     assert fixed.json()["condition"] == "NORMAL"
-    assert client.app.state.store.snapshot().entities["embryos"][embryo["id"]]["isDisabled"] == (
+    assert read_all(client.app.state.store).entities["embryos"][embryo["id"]]["isDisabled"] == (
         later_condition == "ABNORMAL"
     )
 
@@ -354,7 +355,7 @@ def test_observation_export_shows_recorded_and_current_effective_condition(clien
     from test_contract_exports_audit import worksheet_rows
 
     embryo = setup_eligible_embryo(client, write_headers, condition="ABNORMAL")
-    source = next(o for o in client.app.state.store.snapshot().observations.values() if o["embryoId"] == embryo["id"])
+    source = next(o for o in read_all(client.app.state.store).observations.values() if o["embryoId"] == embryo["id"])
     later = client.post(
         "/api/v1/observations/embryo",
         headers=headers(write_headers, 900),

@@ -9,6 +9,7 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 import yaml
+from conftest import memory_only
 from test_experiments import headers
 from test_fish import BANGKOK
 from test_observations import setup_embryo
@@ -82,6 +83,7 @@ def test_r_export_has_stable_30_column_shape(client):
     assert len(header) == 30
 
 
+@memory_only
 def test_excel_export_is_read_only_valid_13_sheet_xlsx(client, store, write_headers):
     batch, lot, _embryo, _activated = setup_embryo(client, write_headers)
     manual = client.post(

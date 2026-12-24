@@ -841,10 +841,9 @@ class ImportRepository:
 
         issues_message = "Resolve template header and formula issues first"
 
-        def build(records: list[dict], state: Any) -> tuple[Any, dict, dict]:
+        def build(records: list[dict], working: Any) -> tuple[dict, dict]:
             if not records:
                 raise APIError(409, "not_ready", "The template contains no data rows")
-            working = copy.deepcopy(state)
             for record in records:
                 record["values"] = json.loads(record["working_json"])
             extra = {}
@@ -858,7 +857,7 @@ class ImportRepository:
                     )
             else:
                 targets = apply_template(working, records, ctx, job_id)
-            return working, targets, extra
+            return targets, extra
 
         def outcome(targets: dict) -> dict:
             return {
@@ -877,8 +876,8 @@ class ImportRepository:
                 # snapshot, so reading earlier could still see an operator deactivated while we waited.
                 # Same serialization lock used by normal application writes, including fish sequence allocation.
                 connection.execute(text("UPDATE fish_running_sequence SET next_running_no = next_running_no"))
-                locked["before"] = self.store.load_state(connection)
-                require_active_operator(locked["before"], ctx.operator_id)
+                locked["state"] = self.store.load_state(connection)
+                require_active_operator(locked["state"], ctx.operator_id)
                 if validate_only:
                     return None
                 previous = (
@@ -902,13 +901,14 @@ class ImportRepository:
                         {"id": job_id},
                     ).mappings()
                 ]
-                return records, locked["before"]
+                return records, locked["state"]
 
             def apply(connection: Any, collected: tuple[list[dict], Any]) -> tuple[dict, dict, dict]:
-                records, before = collected
-                working, targets, extra = build(records, before)
+                records, working = collected
+                targets, extra = build(records, working)
                 if validate_only:
                     return {}, {}, outcome(targets)
+                before = self.store.finish_reads(working)
                 self.store.persist_changes(connection, before, working)
                 for specimen_id, fish_id in extra.get("specimen_links", []):
                     connection.execute(
@@ -1014,7 +1014,8 @@ class ImportRepository:
                 for i in self.store.import_issues.values()
             ):
                 raise APIError(409, "issues_open", issues_message)
-            working, targets, extra = build(records, self.store.state)
+            working = copy.deepcopy(self.store.state)
+            targets, extra = build(records, working)
             if not validate_only:
                 from .import_revert import created_ids
 

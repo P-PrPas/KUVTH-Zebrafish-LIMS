@@ -4,9 +4,9 @@ import csv
 import json
 from collections import defaultdict
 from io import StringIO
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Body, Request
 from fastapi.responses import Response
 
 from ... import __version__
@@ -26,7 +26,7 @@ from ...services.analytics import (
     reached_count,
     stage_survival,
 )
-from ...store import Store
+from ..deps import ReadState
 
 SHEET_NAMES = (
     "00_Metadata",
@@ -789,15 +789,15 @@ def _profile_versions(state: State, profile_ids: set[str]) -> str:
     return ",".join(versions) or "none"
 
 
-def build_export_router(store: Store) -> APIRouter:
+def build_export_router() -> APIRouter:
     router = APIRouter(prefix="/api/v1/exports")
 
     @router.get("/r-table")
-    def export_r_table(request: Request) -> Response:
+    def export_r_table(state: ReadState, request: Request) -> Response:
         output = StringIO(newline="")
         writer = csv.writer(output)
         writer.writerow(R_HEADERS)
-        writer.writerows(_r_rows(store.snapshot(), _query(request)))
+        writer.writerows(_r_rows(state, _query(request)))
         return Response(
             "\ufeff" + output.getvalue(),
             media_type="text/csv; charset=utf-8",
@@ -805,8 +805,7 @@ def build_export_router(store: Store) -> APIRouter:
         )
 
     @router.post("/excel")
-    async def export_excel(request: Request) -> Response:
-        body = await request.json()
+    def export_excel(state: ReadState, body: Annotated[Any, Body()]) -> Response:
         if not isinstance(body, dict):
             raise APIError(422, "validation_error", "export request ต้องเป็น object")
         export_format = body.get("format", "full")
@@ -833,7 +832,6 @@ def build_export_router(store: Store) -> APIRouter:
         selected_names = set(requested_sheets) if requested_sheets is not None else None
         filters = _export_filters(body.get("filters"))
 
-        state = store.snapshot()
         sheets = (
             [("v4", CLEAN_HEADERS, _clean_rows(state, filters, ages))]
             if export_format == "clean"

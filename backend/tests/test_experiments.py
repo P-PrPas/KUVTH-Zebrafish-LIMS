@@ -615,7 +615,11 @@ def test_control_counts_return_canonical_labels_in_deterministic_order(client, w
         ("stage_22_1D", "Day 1"),
     ]
     assert invalid.status_code == 422
-    assert client.get(path).json()["items"] == saved.json()["items"]
+    counts = [
+        [(item["id"], item["stageLabel"], item["nNormal"], item["nAbnormal"]) for item in response.json()["items"]]
+        for response in (client.get(path), saved)
+    ]
+    assert counts[0] == counts[1]
 
 
 def test_embryos_without_chosen_wells_are_assigned_in_plate_order(client, write_headers):

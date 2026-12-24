@@ -1,17 +1,14 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterable
 from datetime import date, datetime
 from typing import Any
-from zoneinfo import ZoneInfo
 
-from ..domain.rules import age_days_on
-from ..domain.state import State
+from ..domain.rules import BANGKOK, age_days_on, promotion_eligible_at, stage_number
+from ..domain.state import State, select
 from ..runtime.errors import APIError
-from ..runtime.values import iso_now
+from ..runtime.values import iso_now, parse_datetime
 
-BANGKOK = ZoneInfo("Asia/Bangkok")
 FISH_UPDATE_FIELDS = {"fishCode", "fishBoxId", "sex", "finClipped", "remarks"}
 SEX_VALUES = {"UNKNOWN", "M", "F"}
 
@@ -32,19 +29,19 @@ def is_disability_record(item: dict[str, Any]) -> bool:
     return item.get("condition") == "ABNORMAL" or item.get("healthStatus") == "DISABLED"
 
 
-def abnormal_observations(values: Iterable[dict[str, Any]], owner_field: str, owner_id: str) -> list[dict[str, Any]]:
-    return [
-        item
-        for item in values
-        if item.get(owner_field) == owner_id and item.get("deletedAt") is None and is_disability_record(item)
-    ]
+def embryo_observations(state: State, *embryo_ids: str) -> list[dict[str, Any]]:
+    return [item for item in select(state.observations, "embryoId", *embryo_ids) if item.get("deletedAt") is None]
+
+
+def fish_observations(state: State, *fish_ids: str) -> list[dict[str, Any]]:
+    return [item for item in select(state.fish_observations, "cloneFishId", *fish_ids) if item.get("deletedAt") is None]
 
 
 def fish_is_disabled(state: State, fish: dict[str, Any]) -> bool:
     return bool(
         fish.get("disabilityAtRegistration")
-        or abnormal_observations(state.observations.values(), "embryoId", str(fish.get("embryoId")))
-        or abnormal_observations(state.fish_observations.values(), "cloneFishId", str(fish["id"]))
+        or any(is_disability_record(item) for item in embryo_observations(state, str(fish.get("embryoId"))))
+        or any(is_disability_record(item) for item in fish_observations(state, str(fish["id"])))
     )
 
 
@@ -58,28 +55,63 @@ def find_fish_for_embryo(state: State, embryo_id: str) -> dict[str, Any] | None:
     return next(
         (
             fish
-            for fish in state.entities["fish"].values()
-            if fish.get("embryoId") == embryo_id and fish.get("active") is not False and fish.get("deletedAt") is None
+            for fish in select(state.entities["fish"], "embryoId", embryo_id)
+            if fish.get("active") is not False and fish.get("deletedAt") is None
         ),
         None,
     )
 
 
+def observation_order(item: dict[str, Any]) -> tuple[str, int]:
+    # Stage order breaks ties so two observations recorded at the same instant do not resolve on dict order.
+    return str(item.get("observedAt", "")), stage_number(str(item.get("stageCode", "")))
+
+
 def latest_embryo_observation(state: State, embryo_id: str) -> dict[str, Any] | None:
-    return max(
-        (
-            item
-            for item in state.observations.values()
-            if item.get("embryoId") == embryo_id and item.get("deletedAt") is None
-        ),
-        key=lambda item: str(item.get("observedAt", "")),
-        default=None,
-    )
+    return max(embryo_observations(state, embryo_id), key=observation_order, default=None)
 
 
 def promotion_threshold(state: State, batch: dict[str, Any]) -> int:
     protocol = state.entities["protocols"].get(str(batch.get("protocolId")), {})
     return max(int(protocol.get("stage1MaxAgeDays", 5)), 1)
+
+
+def open_embryos(state: State) -> list[dict[str, Any]]:
+    """Embryos still being followed: not dead, lost or promoted."""
+    return [
+        embryo
+        for embryo in select(state.entities["embryos"], "exitReason", None)
+        if embryo.get("active") is not False and embryo.get("deletedAt") is None
+    ]
+
+
+def promotable_embryos(
+    state: State, now: datetime
+) -> list[tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]]:
+    """Embryos old enough to become fish, each with its latest observation, injection lot and batch."""
+    embryos = open_embryos(state)
+    embryo_ids = [str(embryo["id"]) for embryo in embryos]
+    latest: dict[str, dict[str, Any]] = {}
+    for item in sorted(embryo_observations(state, *embryo_ids), key=observation_order):
+        latest[str(item["embryoId"])] = item
+    with_fish = {
+        fish["embryoId"]
+        for fish in select(state.entities["fish"], "embryoId", *embryo_ids)
+        if fish.get("active") is not False and fish.get("deletedAt") is None
+    }
+    result = []
+    for embryo in embryos:
+        observation = latest.get(str(embryo["id"]))
+        if embryo["id"] in with_fish or not observation or observation.get("outcome") != "ALIVE":
+            continue
+        lot = state.entities["injection-lots"].get(str(embryo.get("injectionLotId")))
+        batch = state.entities["batches"].get(str((lot or {}).get("batchId")))
+        if not lot or not batch or not lot.get("activatedAt"):
+            continue
+        activated = parse_datetime(str(lot["activatedAt"]))
+        if promotion_eligible_at(False, True, activated, now, promotion_threshold(state, batch)):
+            result.append((embryo, observation, lot, batch))
+    return result
 
 
 def suggest_fish_code(embryo: dict[str, Any], strain: str, activated: datetime, running_no: int) -> str:
@@ -136,14 +168,10 @@ def recompute_fish(state: State, fish_id: str) -> None:
     fish = state.entities["fish"].get(fish_id)
     if not fish:
         return
-    values = [
-        item
-        for item in state.fish_observations.values()
-        if item.get("cloneFishId") == fish_id and item.get("deletedAt") is None
-    ]
+    values = fish_observations(state, fish_id)
     latest = max(values, key=lambda item: str(item.get("observedOn", "")), default=None)
     abnormal = min(
-        abnormal_observations(values, "cloneFishId", fish_id),
+        (item for item in values if is_disability_record(item)),
         key=lambda item: str(item.get("observedOn", "")),
         default=None,
     )

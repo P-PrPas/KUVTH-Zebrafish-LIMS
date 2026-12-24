@@ -11,6 +11,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
+from conftest import read_all
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
@@ -936,7 +937,7 @@ def test_sql_store_round_trips_feedback_fields():
         )
         assert fish_response.status_code == 201, fish_response.text
         fish_id = fish_response.json()["id"]
-        assert store.snapshot().entities["fish"][fish_id]["healthStatus"] == "WEAK"
+        assert read_all(store).entities["fish"][fish_id]["healthStatus"] == "WEAK"
         observation_response = client.post(
             "/api/v1/observations/fish",
             headers=_headers(),
@@ -976,7 +977,7 @@ def test_sql_store_round_trips_feedback_fields():
             _execute_script(connection, migration[migration.index("UPDATE embryo_observation") :])
         store.close()
         store = SQLStore(_config(f"sql-store-{uuid7()}@ku.th"))
-        reloaded = store.snapshot()
+        reloaded = read_all(store)
         assert reloaded.entities["donor-cell-lines"][donor["id"]]["preservation"] == "CRYOPRESERVED"
         assert reloaded.entities["donor-cell-lines"][donor["id"]]["sampleInfo"] == f"Cryovial details {suffix}"
         assert reloaded.entities["recipient-egg-lots"][recipient["id"]]["donorFishCode"] == f"EGG-DONOR-{suffix}"
@@ -1008,7 +1009,7 @@ def test_sql_store_round_trips_feedback_fields():
             json={"condition": "NORMAL", "correctionReason": "Source transcription error"},
         )
         assert corrected_embryo.status_code == 200, corrected_embryo.text
-        reloaded = store.snapshot()
+        reloaded = read_all(store)
         assert reloaded.entities["embryos"][embryo_id]["isDisabled"] is False
         assert reloaded.entities["fish"][fish_id]["isDisabled"] is False
         assert browser.get(f"/api/v1/fish/{fish_id}").json()["condition"] == "NORMAL"

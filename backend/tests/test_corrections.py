@@ -4,6 +4,7 @@ import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from conftest import memory_only, read_all
 from fastapi.testclient import TestClient
 from test_experiments import create_batch
 from test_fish import BANGKOK, setup_eligible_embryo
@@ -240,6 +241,7 @@ def test_list_skips_expensive_validation_until_detail(correction_context, monkey
     assert len(calls) == 1
 
 
+@memory_only
 def test_member_can_edit_own_recent_batch_but_old_work_requires_request(correction_context, store):
     admin, member, _admin_id, member_id, source = correction_context
     linked = admin.patch(f"/api/v1/auth/admin/users/{member_id}", json={"operatorId": source["operatorId"]})
@@ -317,7 +319,7 @@ def test_member_can_record_unknown_fish_sex_and_move_box_without_correction(corr
 def test_approved_source_correction_updates_embryo_and_audit(correction_context, write_headers):
     admin, member, admin_id, member_id, _ = correction_context
     embryo = setup_eligible_embryo(admin, write_headers, condition="ABNORMAL")
-    source = next(o for o in admin.app.state.store.snapshot().observations.values() if o["embryoId"] == embryo["id"])
+    source = next(o for o in read_all(admin.app.state.store).observations.values() if o["embryoId"] == embryo["id"])
     requested = member.post(
         "/api/v1/corrections",
         headers=account_headers(member_id),
@@ -336,12 +338,10 @@ def test_approved_source_correction_updates_embryo_and_audit(correction_context,
         json={"decision": "approve"},
     )
     assert approved.status_code == 200, approved.text
-    state = admin.app.state.store.snapshot()
+    state = read_all(admin.app.state.store)
     assert state.observations[source["id"]]["condition"] == "NORMAL"
     assert state.entities["embryos"][embryo["id"]]["isDisabled"] is False
     assert any(
-        a["tableName"] == "embryo_observation"
-        and a["recordId"] == source["id"]
-        and a["newValues"]["condition"] == "NORMAL"
-        for a in state.audits
+        a["newValues"]["condition"] == "NORMAL"
+        for a in admin.app.state.store.query_audits(table="embryo_observation", record_id=source["id"], limit=10)[0]
     )

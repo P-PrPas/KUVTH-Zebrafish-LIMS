@@ -3,23 +3,24 @@ from __future__ import annotations
 import copy
 import math
 import re
+from collections import defaultdict
 from datetime import date
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Query, Request
 
 from ...domain.plates import embryo_code, plate_wells
-from ...domain.rules import enu_window, stage_label, stage_number
-from ...domain.state import State
+from ...domain.rules import BANGKOK, enu_window, stage_label, stage_number
+from ...domain.state import State, select
 from ...runtime.edit_policy import recent_creator
 from ...runtime.errors import APIError
 from ...runtime.mutations import WriteContext, audit
 from ...runtime.values import iso_now, normalize, parse_datetime, uuid7
 from ...services.experiments import lot_number_sort_key, next_lot_number
+from ...services.fish import open_embryos
 from ...store import Store
+from ..deps import ReadState
 
-BANGKOK = ZoneInfo("Asia/Bangkok")
 BATCH_INPUT_FIELDS = {
     "batchCode",
     "experimentDate",
@@ -64,12 +65,9 @@ def _next_day_no(state: State, body: dict[str, Any]) -> int:
 def _validate_batch(state: State, body: dict[str, Any], current_id: str = "") -> None:
     allowed_wells = plate_wells(body.get("wellPlateSize", 96))
     if current_id:
-        lot_ids = {lot["id"] for lot in state.entities["injection-lots"].values() if lot.get("batchId") == current_id}
-        for lot_id in lot_ids:
+        for lot in select(state.entities["injection-lots"], "batchId", current_id):
             embryos = [
-                e
-                for e in state.entities["embryos"].values()
-                if e.get("injectionLotId") == lot_id and not e.get("deletedAt")
+                e for e in select(state.entities["embryos"], "injectionLotId", lot["id"]) if not e.get("deletedAt")
             ]
             if len(embryos) > len(allowed_wells) or any(
                 e.get("wellPosition") and e["wellPosition"] not in allowed_wells for e in embryos
@@ -246,24 +244,9 @@ def _create_embryos(
 def _active_injection_lots(state: State, batch_id: str) -> list[dict[str, Any]]:
     return [
         lot
-        for lot in state.entities["injection-lots"].values()
-        if lot.get("batchId") == batch_id and lot.get("active") is not False and lot.get("deletedAt") is None
+        for lot in select(state.entities["injection-lots"], "batchId", batch_id)
+        if lot.get("active") is not False and lot.get("deletedAt") is None
     ]
-
-
-def _has_open_embryos(state: State, batch_id: str) -> bool:
-    lot_ids = {str(lot["id"]) for lot in _active_injection_lots(state, batch_id)}
-    return any(
-        embryo.get("injectionLotId") in lot_ids
-        and embryo.get("active") is not False
-        and embryo.get("deletedAt") is None
-        and not embryo.get("exitReason")
-        for embryo in state.entities["embryos"].values()
-    )
-
-
-def _injection_lot_count(state: State, batch_id: str) -> int:
-    return len(_active_injection_lots(state, batch_id))
 
 
 def _control_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -280,6 +263,7 @@ def build_experiments_router(store: Store) -> APIRouter:
 
     @router.get("/batches")
     def list_batches(
+        state: ReadState,
         dateFrom: str | None = None,
         dateTo: str | None = None,
         batchId: str | None = None,
@@ -292,7 +276,11 @@ def build_experiments_router(store: Store) -> APIRouter:
         cursor: str | None = None,
         limit: int = Query(100, ge=1, le=500),
     ) -> dict[str, Any]:
-        state = store.snapshot()
+        lots_by_batch: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
+        for lot in state.entities["injection-lots"].values():
+            if lot.get("active") is not False and lot.get("deletedAt") is None:
+                lots_by_batch[str(lot.get("batchId"))].append(lot)
+        open_lot_ids = {embryo.get("injectionLotId") for embryo in open_embryos(state)}
         items = []
         for item in state.entities["batches"].values():
             if item.get("active") is False or item.get("deletedAt") is not None:
@@ -311,15 +299,13 @@ def build_experiments_router(store: Store) -> APIRouter:
                 continue
             if treatmentGroupId and item.get("treatmentGroupId") != treatmentGroupId:
                 continue
+            lots = lots_by_batch[str(item["id"])]
             if donorCellLineId or strain:
                 matching_lot = next(
                     (
                         lot
-                        for lot in state.entities["injection-lots"].values()
-                        if lot.get("batchId") == item.get("id")
-                        and lot.get("active") is not False
-                        and lot.get("deletedAt") is None
-                        and (not donorCellLineId or lot.get("donorCellLineId") == donorCellLineId)
+                        for lot in lots
+                        if (not donorCellLineId or lot.get("donorCellLineId") == donorCellLineId)
                         and (
                             not strain
                             or str(
@@ -337,8 +323,8 @@ def build_experiments_router(store: Store) -> APIRouter:
             items.append(
                 {
                     **copy.deepcopy(item),
-                    "hasOpenEmbryos": _has_open_embryos(state, str(item["id"])),
-                    "nInjectionLots": _injection_lot_count(state, str(item["id"])),
+                    "hasOpenEmbryos": any(lot["id"] in open_lot_ids for lot in lots),
+                    "nInjectionLots": len(lots),
                 }
             )
         items.sort(key=lambda item: (str(item.get("experimentDate", "")), str(item.get("batchCode", ""))), reverse=True)
@@ -359,32 +345,29 @@ def build_experiments_router(store: Store) -> APIRouter:
         return store.execute_mutation(request, body, operation)
 
     @router.get("/batches/{id}")
-    def get_batch(id: str, request: Request) -> dict[str, Any]:
+    def get_batch(state: ReadState, id: str, request: Request) -> dict[str, Any]:
         batch_id = id
-        state = store.snapshot()
         batch = state.entities["batches"].get(batch_id)
         if not batch or batch.get("active") is False or batch.get("deletedAt") is not None:
             raise APIError(404, "not_found", "ไม่พบ batch")
         result = copy.deepcopy(batch)
         result["canEditDirectly"] = request.state.user["role"] == "admin" or recent_creator(
-            state, store, request, "experiment_batch", batch
+            state, request, "experiment_batch", batch
         )
-        result["hasOpenEmbryos"] = _has_open_embryos(state, batch_id)
         lots = []
         for lot in _active_injection_lots(state, batch_id):
             detail = copy.deepcopy(lot)
             detail["embryos"] = sorted(
                 (
                     copy.deepcopy(item)
-                    for item in state.entities["embryos"].values()
-                    if item.get("injectionLotId") == lot["id"]
-                    and item.get("active") is not False
-                    and item.get("deletedAt") is None
+                    for item in select(state.entities["embryos"], "injectionLotId", lot["id"])
+                    if item.get("active") is not False and item.get("deletedAt") is None
                 ),
                 key=lambda item: int(item.get("seqInLot", 0)),
             )
             lots.append(detail)
         result["injectionLots"] = sorted(lots, key=lot_number_sort_key)
+        result["hasOpenEmbryos"] = any(not embryo.get("exitReason") for lot in lots for embryo in lot["embryos"])
         result["nInjectionLots"] = len(lots)
         result["nextLotNo"] = next_lot_number(state, batch)
         return result
@@ -402,7 +385,7 @@ def build_experiments_router(store: Store) -> APIRouter:
             user = request.state.user
             if user["role"] == "member" and current.get("operatorId") != user.get("operatorId"):
                 raise APIError(403, "operator_mismatch", "This account cannot edit another operator's experiment")
-            own_recent = recent_creator(state, store, request, "experiment_batch", current)
+            own_recent = recent_creator(state, request, "experiment_batch", current)
             if user["role"] == "member" and not own_recent:
                 raise APIError(403, "correction_request_required", "Ask an admin to approve a correction request")
             if not own_recent and (not isinstance(correction_reason, str) or not correction_reason.strip()):
@@ -419,8 +402,8 @@ def build_experiments_router(store: Store) -> APIRouter:
             _validate_batch(state, updated, batch_id)
             related_lots = [
                 lot
-                for lot in state.entities["injection-lots"].values()
-                if lot.get("batchId") == batch_id and lot.get("deletedAt") is None
+                for lot in select(state.entities["injection-lots"], "batchId", batch_id)
+                if lot.get("deletedAt") is None
             ]
             if updated.get("batchCode") != current.get("batchCode") and related_lots:
                 raise APIError(409, "related_data_conflict", "Cannot change a batch code after injection lots exist")
@@ -462,8 +445,8 @@ def build_experiments_router(store: Store) -> APIRouter:
                 duplicate["operatorId"] = request.state.user["operatorId"]
             created = _create_batch(state, request.state.write_context, duplicate, batch_id)
             if body.get("copyInjectionLots"):
-                for old_lot in list(state.entities["injection-lots"].values()):
-                    if old_lot.get("batchId") != batch_id or old_lot.get("deletedAt") is not None:
+                for old_lot in select(state.entities["injection-lots"], "batchId", batch_id):
+                    if old_lot.get("deletedAt") is not None:
                         continue
                     lot = copy.deepcopy(old_lot)
                     lot.update(
@@ -560,17 +543,15 @@ def build_experiments_router(store: Store) -> APIRouter:
         return store.execute_mutation(request, body, operation)
 
     @router.get("/injection-lots/{id}/embryos")
-    def list_embryos(id: str, aliveOnly: bool = False) -> dict[str, Any]:
+    def list_embryos(state: ReadState, id: str, aliveOnly: bool = False) -> dict[str, Any]:
         lot_id = id
-        state = store.snapshot()
         lot = state.entities["injection-lots"].get(lot_id)
         if not lot or lot.get("active") is False or lot.get("deletedAt") is not None:
             raise APIError(404, "not_found", "ไม่พบ injection lot")
         items = [
             copy.deepcopy(item)
-            for item in state.entities["embryos"].values()
-            if item.get("injectionLotId") == lot_id
-            and item.get("active") is not False
+            for item in select(state.entities["embryos"], "injectionLotId", lot_id)
+            if item.get("active") is not False
             and item.get("deletedAt") is None
             and (not aliveOnly or not item.get("exitReason"))
         ]
@@ -590,7 +571,7 @@ def build_experiments_router(store: Store) -> APIRouter:
             count = body.get("count")
             if isinstance(count, bool) or not isinstance(count, int):
                 raise APIError(422, "validation_error", "count ต้องเป็นจำนวนเต็ม")
-            existing = [item for item in state.entities["embryos"].values() if item.get("injectionLotId") == lot_id]
+            existing = select(state.entities["embryos"], "injectionLotId", lot_id)
             max_sequence = max((int(item.get("seqInLot", 0)) for item in existing), default=0)
             batch = state.entities["batches"].get(str(lot.get("batchId")))
             if not batch:
@@ -632,7 +613,7 @@ def build_experiments_router(store: Store) -> APIRouter:
             embryo = state.entities["embryos"].get(embryo_id)
             if not embryo or embryo.get("active") is False or embryo.get("deletedAt") is not None:
                 raise APIError(404, "not_found", "ไม่พบ embryo")
-            own_recent = recent_creator(state, store, request, "embryo", embryo)
+            own_recent = recent_creator(state, request, "embryo", embryo)
             if request.state.user["role"] == "member" and embryo.get("wellPosition") is not None and not own_recent:
                 raise APIError(403, "admin_required", "Existing well assignments require an admin correction")
             correction_reason = body.get("correctionReason")
@@ -650,11 +631,10 @@ def build_experiments_router(store: Store) -> APIRouter:
                 raise APIError(422, "validation_error", "wellPosition is outside the selected Well Plate")
             if well is not None and any(
                 item.get("id") != embryo_id
-                and item.get("injectionLotId") == embryo.get("injectionLotId")
                 and item.get("wellPosition") == well
                 and item.get("active") is not False
                 and item.get("deletedAt") is None
-                for item in state.entities["embryos"].values()
+                for item in select(state.entities["embryos"], "injectionLotId", embryo.get("injectionLotId"))
             ):
                 raise APIError(409, "conflict", "wellPosition ซ้ำใน injection lot")
             updated = {**embryo, "wellPosition": well, "updatedAt": iso_now()}
@@ -688,13 +668,12 @@ def build_experiments_router(store: Store) -> APIRouter:
         return store.execute_mutation(request, {}, operation)
 
     @router.get("/batches/{id}/control-arm-counts")
-    def get_control_counts(id: str) -> dict[str, Any]:
+    def get_control_counts(state: ReadState, id: str) -> dict[str, Any]:
         batch_id = id
-        state = store.snapshot()
         items = [
             copy.deepcopy(item)
-            for item in state.entities["control-arm-counts"].values()
-            if item.get("batchId") == batch_id and item.get("active") is not False and item.get("deletedAt") is None
+            for item in select(state.entities["control-arm-counts"], "batchId", batch_id)
+            if item.get("active") is not False and item.get("deletedAt") is None
         ]
         return {"items": _control_items(items)}
 
@@ -740,9 +719,8 @@ def build_experiments_router(store: Store) -> APIRouter:
                 existing = next(
                     (
                         candidate
-                        for candidate in state.entities["control-arm-counts"].values()
-                        if candidate.get("batchId") == batch_id
-                        and (candidate.get("armType"), candidate.get("stageCode")) == key
+                        for candidate in select(state.entities["control-arm-counts"], "batchId", batch_id)
+                        if (candidate.get("armType"), candidate.get("stageCode")) == key
                     ),
                     None,
                 )
@@ -766,8 +744,8 @@ def build_experiments_router(store: Store) -> APIRouter:
                     state.entities["control-arm-counts"][item_id] = created
                     audit(state, request.state.write_context, "INSERT", "control_arm_count", item_id, None, created)
                     result.append(created)
-            for existing in state.entities["control-arm-counts"].values():
-                if existing.get("batchId") != batch_id or existing.get("deletedAt") is not None:
+            for existing in select(state.entities["control-arm-counts"], "batchId", batch_id):
+                if existing.get("deletedAt") is not None:
                     continue
                 if (existing.get("armType"), existing.get("stageCode")) not in keys:
                     old = copy.deepcopy(existing)

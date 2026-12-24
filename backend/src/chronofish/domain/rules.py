@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+from zoneinfo import ZoneInfo
+
+BANGKOK = ZoneInfo("Asia/Bangkok")
 
 STAGE_SUFFIXES = (
     "1C",
@@ -190,3 +194,17 @@ def condition_valid(value: str) -> bool:
 
 def fish_health_status_valid(value: str) -> bool:
     return value in {"HEALTHY", "WEAK", "SICK", "DISABLED", "AGED", "UNDETERMINED"}
+
+
+def first_abnormal_fields(
+    observation_id: str, code: str, stage_id: str, observed: datetime, activated: datetime | None
+) -> dict[str, Any]:
+    """What an embryo carries about the first observation that found it abnormal."""
+    day = observed.astimezone(BANGKOK).date()
+    return {
+        "firstAbnormalObservationId": observation_id,
+        "firstAbnormalStageCode": code,
+        "firstAbnormalStageId": stage_id,
+        "firstAbnormalOn": day.isoformat(),
+        "firstAbnormalAgeDays": (day - activated.astimezone(BANGKOK).date()).days if activated else None,
+    }

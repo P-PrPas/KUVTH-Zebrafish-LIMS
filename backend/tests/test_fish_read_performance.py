@@ -17,6 +17,9 @@ class ScanBudget(dict):
         assert self.scans <= self.budget, "Observation collection rescanned per fish"
         return super().values()
 
+    def fetch(self, field, values):
+        self.values()
+
 
 def test_large_fish_reads_scan_observations_at_most_once_per_snapshot():
     state = State()
@@ -52,9 +55,9 @@ def test_large_fish_reads_scan_observations_at_most_once_per_snapshot():
         enriched = enrich_fish(state, fish)
         assert enriched["isDisabled"] == fish["isDisabled"]
         assert enriched["condition"] == ("ABNORMAL" if fish["isDisabled"] else "NORMAL")
-    router = build_fish_router(SimpleNamespace(snapshot=lambda: state))
+    router = build_fish_router(SimpleNamespace())
     roll_call = next(route.endpoint for route in router.routes if route.path == "/api/v1/fish/roll-call")
-    result = roll_call(date_value=today, siteId=None, boxId=None)
+    result = roll_call(state, date_value=today, siteId=None, boxId=None)
     assert len(result["items"]) == 2000
     for item in result["items"]:
         assert item["isDisabled"] == (int(item["fishId"]) % 2 == 0)

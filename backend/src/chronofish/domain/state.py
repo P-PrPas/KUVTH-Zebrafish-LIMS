@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,6 +31,14 @@ RESOURCES = (
 )
 
 
+def select(rows: dict[str, JSON], field: str, *values: Any) -> list[JSON]:
+    """The rows whose `field` is one of `values`. Database-backed rows read only the matches."""
+    if fetch := getattr(rows, "fetch", None):
+        fetch(field, values)
+    wanted = set(values)
+    return [row for row in dict.values(rows) if row.get(field) in wanted]
+
+
 @dataclass(slots=True)
 class State:
     entities: dict[str, dict[str, JSON]] = field(default_factory=lambda: {resource: {} for resource in RESOURCES})
@@ -39,6 +48,22 @@ class State:
     operator_changes: dict[str, JSON] = field(default_factory=dict)
     audits: list[JSON] = field(default_factory=list)
     next_fish_no: int = 1
+    creator_lookup: Callable[[str, str], str | None] | None = None
+
+    def creator_of(self, table: str, record_id: str) -> str | None:
+        """The account that inserted a record, from the audit log."""
+        if self.creator_lookup:
+            return self.creator_lookup(table, record_id)
+        return next(
+            (
+                entry.get("actorUserId")
+                for entry in self.audits
+                if entry.get("tableName") == table
+                and entry.get("recordId") == record_id
+                and entry.get("action") == "INSERT"
+            ),
+            None,
+        )
 
     @classmethod
     def seeded(cls) -> State:

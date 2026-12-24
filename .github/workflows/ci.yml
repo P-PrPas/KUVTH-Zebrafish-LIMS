@@ -136,6 +136,14 @@ jobs:
       - name: Run PostgreSQL integration suite
         working-directory: backend
         run: python -m pytest tests/test_sql_integration.py tests/test_import_api.py tests/test_auth_recovery.py --cov=chronofish.store.imports --cov=chronofish.api.routes.imports --cov-report=term-missing
+      - name: Run the API tests against PostgreSQL
+        working-directory: backend
+        env:
+          CHRONOFISH_API_TEST_SERVER: postgresql+psycopg://postgres:postgres@localhost:5432
+        run: >-
+          python -m pytest tests/test_client_feedback_research.py tests/test_contract_exports_audit.py
+          tests/test_corrections.py tests/test_experiment_groups.py tests/test_experiments.py tests/test_fish.py
+          tests/test_foundation.py tests/test_handover_lifecycle.py tests/test_observations.py tests/test_runtime.py
       - name: Boot API and verify health
         working-directory: backend
         run: |
