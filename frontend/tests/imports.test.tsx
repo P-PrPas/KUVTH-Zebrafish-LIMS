@@ -187,6 +187,15 @@ function mockImportApi(status = "draft", ready = false, inputKind: "xlsx" | "csv
             },
           ],
         };
+      if (path === "/imports/job-1/result")
+        return {
+          counts: [
+            { entity: "experiment_batch", count: 1 },
+            { entity: "injection_lot", count: 2 },
+          ],
+          total: 1,
+          items: [{ kind: "batch", id: "batch-1", code: "B-RESULT" }],
+        };
       if (path === "/imports/job-1/historical-structure")
         return {
           total: 1,
@@ -552,6 +561,8 @@ it.each(["en", "th"] as const)(
     const root = createRoot(document.body.appendChild(document.createElement("div")));
     await act(async () => root.render(<Imports language={language} />));
     await openJob();
+    expect(document.body.textContent).toContain(language === "en" ? "Injection lots: 2" : "lot ฉีด: 2");
+    expect(document.querySelector<HTMLAnchorElement>('a[href="/#batches"]')?.textContent).toBe("B-RESULT");
     expect(document.body.textContent).not.toContain("Day30");
     await clickButton(language === "en" ? "Show all" : "แสดงทั้งหมด");
     expect(document.body.textContent).toContain("Day30");
@@ -588,6 +599,23 @@ it.each(["en", "th"] as const)(
     root.unmount();
   },
 );
+
+it("hides the historical summary when a committed job has no historical data", async () => {
+  const api = mockImportApi("committed");
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const body = await (await api(input, init)).json();
+    if (String(input).endsWith("/historical-summary"))
+      return new Response(JSON.stringify({ stageCounts: [], observations: [] }));
+    if (String(input).includes("/historical-structure")) return new Response(JSON.stringify({ total: 0, items: [] }));
+    return new Response(JSON.stringify(body));
+  });
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(<Imports language="en" />));
+  await openJob();
+  expect(document.body.textContent).toContain("Import result: what this job created");
+  expect(document.body.textContent).not.toContain("Historical data summary");
+  root.unmount();
+});
 
 it("shows a reviewable import draft with source, issues, mapping, and deferred fields", async () => {
   const fetchMock = mockImportApi();
@@ -687,6 +715,44 @@ it("keeps readiness and confirmation aligned until all mappings and reasons are 
   expect(document.querySelector(".import-readiness")?.textContent).toBe("Ready to confirm import");
   expect(confirm.disabled).toBe(false);
   expect(api.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  root.unmount();
+});
+
+it("clears typed audit reasons when another job is opened and shows a failed page turn", async () => {
+  const api = mockImportApi();
+  let failPages = false;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (failPages && path.includes("offset=50"))
+      return new Response(JSON.stringify({ error: { message: "Too many requests" } }), { status: 429 });
+    const second = path.includes("/job-2");
+    const body = await (await api(path.replace("/job-2", "/job-1"), init)).json();
+    if (path.endsWith("/imports")) body.items.push({ ...job, id: "job-2" });
+    if (/\/job-\d$/.test(path))
+      Object.assign(body, { issueCount: 60, job: { ...body.job, id: second ? "job-2" : "job-1" } });
+    return new Response(JSON.stringify(body));
+  });
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(<Imports language="en" />));
+  await openJob();
+  const reasons = () => Array.from(document.querySelectorAll<HTMLTextAreaElement>("[data-import-reason]"));
+  expect(new Set(reasons().map((field) => field.dataset.importReason))).toEqual(
+    new Set(["zero", "aggregate", "embryos"]),
+  );
+  for (const field of reasons()) await fill(field, "Reason for the first job");
+  const jobs = Array.from(document.querySelectorAll<HTMLButtonElement>("button[aria-current='true']"));
+  await act(async () => (jobs.at(-1)!.nextElementSibling as HTMLButtonElement).click());
+  await flush();
+  expect(reasons().map((field) => field.value)).toEqual(reasons().map(() => ""));
+
+  failPages = true;
+  const next = Array.from(document.querySelectorAll<HTMLButtonElement>(".import-page__pager button")).filter(
+    (button) => button.textContent === "→" && !button.disabled,
+  );
+  expect(next).toHaveLength(1);
+  await act(async () => next[0].click());
+  await flush();
+  expect(document.body.textContent).toContain("Too many requests");
   root.unmount();
 });
 

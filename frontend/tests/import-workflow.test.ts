@@ -5,7 +5,10 @@ const job = { id: "job-1", status: "draft", inputKind: "xlsx", revision: 2, crea
 
 function setup(options: { status?: string; issueCount?: number; recordCount?: number } = {}) {
   const calls: { path: string; method: string }[] = [];
+  const keys: (string | null)[] = [];
   let status = options.status ?? "draft";
+  let revision = job.revision;
+  let loseReply = false;
   let failReads = false;
   let writeError: Error | null = null;
   const bodies: Record<string, unknown> = {};
@@ -17,36 +20,54 @@ function setup(options: { status?: string; issueCount?: number; recordCount?: nu
     const offset = Number(url.searchParams.get("offset") ?? 0);
     if (method !== "GET") {
       if (writeError) throw writeError;
-      if (p.endsWith("/confirm-template")) status = "committed";
+      if (p.endsWith("/confirm-template") || p.endsWith("/confirm")) status = "committed";
       if (p.endsWith("/revert")) status = "reverted";
+      if (status !== "draft") revision = 3;
+      if (loseReply) throw new Error("Failed to fetch");
       return { recordCount: 3, revision: 3 };
     }
     if (failReads) throw new Error("network down");
-    if (p === "/imports") return { items: [{ ...job, status }] };
+    if (p === "/imports") return { items: [{ ...job, status, revision }] };
     if (p === "/imports/job-1")
-      return { job: { ...job, status }, files: [], recordCount, issueCount, deferredFieldCount: 0 };
+      return { job: { ...job, status, revision }, files: [], recordCount, issueCount, deferredFieldCount: 0 };
     if (p.endsWith("/records")) return { items: offset >= recordCount ? [] : [{ id: `r${offset}` }] };
     if (p.endsWith("/issues")) return { items: offset >= issueCount ? [] : [{ id: `i${offset}` }] };
     if (p.endsWith("/mapping-requirements")) return { canConfirmMixed: true, recordKinds: [] };
     if (p.endsWith("/fish-status")) return { items: [] };
     if (p === "/sites" || p === "/donor-cell-lines") return { items: [] };
     if (p.endsWith("/historical-structure")) return { total: 0, items: [] };
+    if (p.endsWith("/result"))
+      return {
+        counts: [{ entity: "experiment_batch", count: 1 }],
+        total: 1,
+        items: [{ kind: "batch", id: "b1", code: `B${offset}` }],
+      };
     return {};
   };
   const request: RequestFn = async (path, init) => {
     const method = init?.method ?? "GET";
     calls.push({ path, method });
+    if (method !== "GET") keys.push(new Headers(init?.headers).get("X-Idempotency-Key"));
     if (init?.body) bodies[path] = JSON.parse(String(init.body));
     const data = route(path, method);
     return { json: async () => data };
   };
-  const hooks: ImportWorkflowHooks = { onNewJob: vi.fn(), onJobLoaded: vi.fn(), onDeferredLoaded: vi.fn() };
+  const hooks: ImportWorkflowHooks = {
+    onNewJob: vi.fn(),
+    onJobLoaded: vi.fn(),
+    onPaged: vi.fn(),
+    onDeferredLoaded: vi.fn(),
+  };
   const workflow = createImportWorkflow(request, hooks);
   return {
     workflow,
     hooks,
     calls,
     bodies,
+    keys,
+    loseReply: (value: boolean) => {
+      loseReply = value;
+    },
     failReads: (value: boolean) => {
       failReads = value;
     },
@@ -71,6 +92,7 @@ it("opens a job and loads every related read", async () => {
     "/imports/job-1/historical-summary",
     "/imports/job-1/comparison?offset=0&limit=50",
     "/imports/job-1/historical-structure?offset=0&limit=50",
+    "/imports/job-1/result?offset=0&limit=50",
   ]);
   const state = workflow.getState();
   expect(state.detail?.job.id).toBe("job-1");
@@ -82,13 +104,30 @@ it("opens a job and loads every related read", async () => {
   expect(hooks.onNewJob).toHaveBeenCalledTimes(1);
 });
 
+it("loads the import result with the job, pages it, and keeps it across a commit whose reads fail", async () => {
+  const t = setup();
+  await t.workflow.openJob("job-1");
+  expect(t.workflow.getState().importResult?.counts).toEqual([{ entity: "experiment_batch", count: 1 }]);
+  await t.workflow.loadResult("job-1", 50);
+  expect(t.workflow.getState()).toMatchObject({ resultOffset: 50, importResult: { items: [{ code: "B50" }] } });
+  t.failReads(true);
+  await t.workflow.submitTemplate(true, () => {});
+  expect(t.workflow.getState()).toMatchObject({ importResult: null, refreshNeeded: "committed" });
+  t.failReads(false);
+  await t.workflow.retryRefresh();
+  expect(t.workflow.getState().importResult?.total).toBe(1);
+});
+
 it("pages issues and records within bounds and handles an empty issue page", async () => {
-  const { workflow, calls } = setup({ issueCount: 60, recordCount: 0 });
+  const { workflow, calls, hooks } = setup({ issueCount: 60, recordCount: 0 });
   await workflow.openJob("job-1");
   await workflow.pageIssues(-1);
   await workflow.pageRecords(1);
-  expect(calls).toHaveLength(10);
+  expect(calls).toHaveLength(11);
   await workflow.pageIssues(1);
+  // A page turn reads one list, not the whole job again.
+  expect(calls).toHaveLength(12);
+  expect(hooks.onPaged).toHaveBeenCalledTimes(1);
   expect(workflow.getState().issueOffset).toBe(50);
   expect(workflow.getState().recordOffset).toBe(0);
   expect(calls.some((call) => call.path === "/imports/job-1/issues?offset=50&limit=50")).toBe(true);
@@ -101,6 +140,65 @@ it("pages issues and records within bounds and handles an empty issue page", asy
   expect(calls).toHaveLength(before);
   await workflow.pageIssues(-1);
   expect(workflow.getState().issueOffset).toBe(150);
+});
+
+it("a record page turn reads only that page and its comparison, and drops a page that arrives late", async () => {
+  const { workflow, calls } = setup();
+  await workflow.openJob("job-1", 0, 50);
+  calls.length = 0;
+  await workflow.pageRecords(1);
+  expect(calls.map((call) => call.path)).toEqual([
+    "/imports/job-1/records?offset=50&limit=50",
+    "/imports/job-1/comparison?offset=50&limit=50",
+  ]);
+  expect(workflow.getState()).toMatchObject({ recordOffset: 50, records: [{ id: "r50" }], issueOffset: 50 });
+  const late = workflow.pageRecords(1);
+  workflow.closeJob();
+  await late;
+  expect(workflow.getState().recordOffset).toBe(50);
+});
+
+it("a template commit retried after a lost reply sends the same key; another revision gets a new one", async () => {
+  const t = setup();
+  await t.workflow.openJob("job-1");
+  t.loseReply(true);
+  await expect(t.workflow.submitTemplate(true, () => {})).rejects.toThrow("Failed to fetch");
+  t.loseReply(false);
+  const written = vi.fn();
+  await t.workflow.submitTemplate(true, written);
+  expect(written).toHaveBeenCalledTimes(1);
+  expect(t.keys[0]).toMatch(/^[0-9a-f-]{36}$/);
+  expect(t.keys[1]).toBe(t.keys[0]);
+  await t.workflow.submitTemplate(true, () => {});
+  expect(t.keys[2]).not.toBe(t.keys[0]);
+  await t.workflow.submitTemplate(false, () => {});
+  expect(t.keys[3]).toBeNull();
+});
+
+it.each(["confirm", "revert"] as const)("a %s whose reply is lost shows the job as it now is", async (action) => {
+  const t = setup({ status: action === "confirm" ? "draft" : "committed" });
+  await t.workflow.openJob("job-1");
+  const run = () => (action === "confirm" ? t.workflow.confirm({}, () => {}) : t.workflow.revert("why", () => {}));
+  t.loseReply(true);
+  await run();
+  expect(t.writes()).toHaveLength(1);
+  expect(t.workflow.getState()).toMatchObject({
+    detail: { job: { status: action === "confirm" ? "committed" : "reverted", revision: 3 } },
+    importStep: 5,
+  });
+});
+
+it("a confirm refused because the job already moved on reports the refusal and shows the current job", async () => {
+  const t = setup();
+  await t.workflow.openJob("job-1");
+  t.loseReply(true);
+  t.failReads(true);
+  await expect(t.workflow.confirm({}, () => {})).rejects.toThrow("Failed to fetch");
+  expect(t.workflow.getState().detail?.job.status).toBe("draft");
+  t.failReads(false);
+  t.failWrite(Object.assign(new Error("not draft"), { status: 409 }));
+  await expect(t.workflow.confirm({}, () => {})).rejects.toThrow("not draft");
+  expect(t.workflow.getState().detail?.job.status).toBe("committed");
 });
 
 it("commit succeeds but reads fail: committed with read-retry, retry sends GETs only", async () => {
@@ -152,7 +250,7 @@ it("a stale-revision 409 surfaces the error and leaves state untouched", async (
   await t.workflow.openJob("job-1");
   const snapshot = t.workflow.getState();
   t.calls.length = 0;
-  t.failWrite(new Error("REVISION_CONFLICT"));
+  t.failWrite(Object.assign(new Error("REVISION_CONFLICT"), { status: 409 }));
   await expect(t.workflow.submitTemplate(true, () => {})).rejects.toThrow("REVISION_CONFLICT");
   await expect(t.workflow.revert("because", () => {})).rejects.toThrow("REVISION_CONFLICT");
   await expect(t.workflow.writeAndReload("/imports/job-1/issues/i1/decision", { revision: 1 })).rejects.toThrow(
@@ -160,7 +258,11 @@ it("a stale-revision 409 surfaces the error and leaves state untouched", async (
   );
   await expect(t.workflow.confirm({}, () => {})).rejects.toThrow("REVISION_CONFLICT");
   expect(t.workflow.getState()).toBe(snapshot);
-  expect(t.calls.every((call) => call.method === "POST")).toBe(true);
+  // Confirm and revert each check whether the job moved on; it did not, so nothing is reloaded.
+  expect(t.calls.filter((call) => call.method === "GET").map((call) => call.path)).toEqual([
+    "/imports/job-1",
+    "/imports/job-1",
+  ]);
 });
 
 it("revert succeeds but reads fail: reverted with read-retry, retry is read-only", async () => {
@@ -270,6 +372,7 @@ function gated() {
   const workflow = createImportWorkflow(request, {
     onNewJob: vi.fn(),
     onJobLoaded: vi.fn(),
+    onPaged: vi.fn(),
     onDeferredLoaded: vi.fn(),
   });
   const release = async (key: string) => {

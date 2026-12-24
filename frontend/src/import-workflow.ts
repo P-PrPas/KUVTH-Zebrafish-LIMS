@@ -1,5 +1,7 @@
 // Import-job workflow: loading a job and its reads, paging, refresh after writes, and the
 // commit/revert/validate transitions. Plain TypeScript; the page subscribes and renders.
+import { uuidv7 } from "./uuidv7";
+
 export type Job = { id: string; status: string; inputKind: string; revision: number; createdAt: string };
 export type Detail = {
   job: Job;
@@ -120,6 +122,11 @@ export type HistoricalStructure = {
     }[];
   }[];
 };
+export type ImportResult = {
+  counts: { entity: string; count: number }[];
+  total: number;
+  items: { kind: "batch" | "fish" | "specimen"; id: string; code: string }[];
+};
 export type ImportComparison = {
   matchedFiles: {
     currentFile: string;
@@ -161,6 +168,8 @@ export type ImportWorkflowState = {
   historicalSummary: HistoricalSummary | null;
   historicalStructure: HistoricalStructure | null;
   structureOffset: number;
+  importResult: ImportResult | null;
+  resultOffset: number;
   comparison: ImportComparison | null;
   importStep: number;
   confirmationMode: string;
@@ -177,6 +186,8 @@ export type ImportWorkflowState = {
 export type ImportWorkflowHooks = {
   onNewJob: () => void;
   onJobLoaded: (loaded: { fishStatuses: ImportedFishStatus[] }) => void;
+  // Another page of records or issues replaced the visible one.
+  onPaged: () => void;
   onDeferredLoaded: (items: DeferredField[]) => void;
 };
 
@@ -197,6 +208,8 @@ export function createImportWorkflow(request: RequestFn, hooks: ImportWorkflowHo
     historicalSummary: null,
     historicalStructure: null,
     structureOffset: 0,
+    importResult: null,
+    resultOffset: 0,
     comparison: null,
     importStep: 2,
     confirmationMode: "mixed",
@@ -241,6 +254,12 @@ export function createImportWorkflow(request: RequestFn, hooks: ImportWorkflowHo
     if (mine !== generation || !stillOpen(id)) return;
     set({ historicalStructure: result, structureOffset: offset });
   }
+  async function loadResult(id: string, offset = 0) {
+    const mine = generation;
+    const result = await json<ImportResult>(`/imports/${id}/result?offset=${offset}&limit=${PAGE}`);
+    if (mine !== generation || !stillOpen(id)) return;
+    set({ importResult: result, resultOffset: offset });
+  }
   async function openJob(id: string, nextRecords = 0, nextIssues = 0) {
     const mine = ++generation;
     const newJob = state.detail?.job.id !== id;
@@ -261,6 +280,7 @@ export function createImportWorkflow(request: RequestFn, hooks: ImportWorkflowHo
       summary,
       nextComparison,
       structure,
+      result,
     ] = await Promise.all([
       json<Detail>(`/imports/${id}`),
       json<{ items: RecordRow[] }>(`/imports/${id}/records?offset=${nextRecords}&limit=${PAGE}`),
@@ -272,6 +292,7 @@ export function createImportWorkflow(request: RequestFn, hooks: ImportWorkflowHo
       json<HistoricalSummary>(`/imports/${id}/historical-summary`),
       json<ImportComparison>(`/imports/${id}/comparison?offset=${nextRecords}&limit=${PAGE}`),
       json<HistoricalStructure>(`/imports/${id}/historical-structure?offset=0&limit=${PAGE}`),
+      json<ImportResult>(`/imports/${id}/result?offset=0&limit=${PAGE}`),
     ]).catch((cause) => {
       if (newJob && mine === generation) set({ opening: { id, failed: true } });
       throw cause;
@@ -290,6 +311,8 @@ export function createImportWorkflow(request: RequestFn, hooks: ImportWorkflowHo
       historicalSummary: summary,
       historicalStructure: structure,
       structureOffset: 0,
+      importResult: result,
+      resultOffset: 0,
       comparison: nextComparison,
       opening: null,
     };
@@ -320,6 +343,29 @@ export function createImportWorkflow(request: RequestFn, hooks: ImportWorkflowHo
     if (owns(id, picked)) set({ refreshNeeded });
   };
   const reloadCurrent = () => openJob(jobId(), state.recordOffset, state.issueOffset);
+  // A failed write may still have landed (its response was lost), so re-read the job before reporting the failure.
+  // Returns null when the job did reach `landed`; otherwise rethrows, after showing the job as it is now.
+  async function recoverWrite(cause: unknown, { id, revision }: Job, picked: number, landed: string): Promise<null> {
+    const status = (cause as { status?: number }).status;
+    const answered = status !== undefined && status < 500;
+    if ((answered && status !== 409) || !owns(id, picked)) throw cause;
+    try {
+      const { job } = await json<Detail>(`/imports/${id}`);
+      if (job.revision === revision || !owns(id, picked)) throw cause;
+      await reloadCurrent();
+      await reloadJobs().catch(() => undefined);
+      if (answered || job.status !== landed) throw cause;
+    } catch {
+      throw cause;
+    }
+    return null;
+  }
+  // One key per job revision: committing again after a lost response replays the first result instead of a 409.
+  let commitKey = { revision: "", key: "" };
+  function templateCommitKey({ id, revision }: Job) {
+    if (commitKey.revision !== `${id}:${revision}`) commitKey = { revision: `${id}:${revision}`, key: uuidv7() };
+    return commitKey.key;
+  }
 
   return {
     getState: () => state,
@@ -330,6 +376,7 @@ export function createImportWorkflow(request: RequestFn, hooks: ImportWorkflowHo
     reloadJobs,
     loadDeferred,
     loadStructure,
+    loadResult,
     openJob,
     closeJob: () => {
       generation++;
@@ -339,15 +386,27 @@ export function createImportWorkflow(request: RequestFn, hooks: ImportWorkflowHo
     setStep: (importStep: number) => set({ importStep }),
     setConfirmationMode: (confirmationMode: string) => set({ confirmationMode }),
     // The pager buttons are disabled at the ends; these guards keep the same limits for any other caller.
+    // A page turn reads only its own list: reopening the whole job would spend the per-IP request limit.
     async pageRecords(direction: 1 | -1) {
-      const { recordOffset, records, issueOffset, detail } = state;
+      const { recordOffset, records, detail } = state;
       if (direction === 1 ? recordOffset + records.length >= (detail?.recordCount ?? 0) : recordOffset === 0) return;
-      await openJob(jobId(), Math.max(0, recordOffset + direction * PAGE), issueOffset);
+      const [id, mine, offset] = [jobId(), generation, Math.max(0, recordOffset + direction * PAGE)];
+      const [page, comparison] = await Promise.all([
+        json<{ items: RecordRow[] }>(`/imports/${id}/records?offset=${offset}&limit=${PAGE}`),
+        json<ImportComparison>(`/imports/${id}/comparison?offset=${offset}&limit=${PAGE}`),
+      ]);
+      if (mine !== generation || !stillOpen(id)) return;
+      hooks.onPaged();
+      set({ records: page.items, comparison, recordOffset: offset });
     },
     async pageIssues(direction: 1 | -1) {
-      const { issueOffset, issues, recordOffset, detail } = state;
+      const { issueOffset, issues, detail } = state;
       if (direction === 1 ? issueOffset + issues.length >= (detail?.issueCount ?? 0) : issueOffset === 0) return;
-      await openJob(jobId(), recordOffset, Math.max(0, issueOffset + direction * PAGE));
+      const [id, mine, offset] = [jobId(), generation, Math.max(0, issueOffset + direction * PAGE)];
+      const page = await json<{ items: Issue[] }>(`/imports/${id}/issues?offset=${offset}&limit=${PAGE}`);
+      if (mine !== generation || !stillOpen(id)) return;
+      hooks.onPaged();
+      set({ issues: page.items, issueOffset: offset });
     },
     // Edit/decision/bypass/fish-status writes: send, then reload the current page of the open job.
     async writeAndReload(path: string, body: unknown, method = "POST") {
@@ -365,7 +424,8 @@ export function createImportWorkflow(request: RequestFn, hooks: ImportWorkflowHo
       const result = await json<T>(`/imports/${detail.job.id}/confirm`, {
         method: "POST",
         body: JSON.stringify({ revision: detail.job.revision, ...fields }),
-      });
+      }).catch((cause) => recoverWrite(cause, detail.job, picked, "committed"));
+      if (!result) return;
       if (!owns(detail.job.id, picked)) return void (await reloadJobs().catch(() => undefined));
       onWritten(result);
       set({
@@ -375,6 +435,7 @@ export function createImportWorkflow(request: RequestFn, hooks: ImportWorkflowHo
         },
         importStep: 5,
         historicalSummary: null,
+        importResult: null,
       });
       try {
         await reloadJobs();
@@ -389,7 +450,11 @@ export function createImportWorkflow(request: RequestFn, hooks: ImportWorkflowHo
       const [detail, picked] = [state.detail as Detail, selection];
       const result = await json<{ recordCount: number; revision: number }>(
         `/imports/${detail.job.id}/${commit ? "confirm-template" : "validate-template"}`,
-        { method: "POST", body: JSON.stringify({ revision: detail.job.revision }) },
+        {
+          method: "POST",
+          body: JSON.stringify({ revision: detail.job.revision }),
+          ...(commit ? { headers: { "X-Idempotency-Key": templateCommitKey(detail.job) } } : {}),
+        },
       );
       if (!owns(detail.job.id, picked)) return void (commit && (await reloadJobs().catch(() => undefined)));
       onWritten(result);
@@ -398,6 +463,7 @@ export function createImportWorkflow(request: RequestFn, hooks: ImportWorkflowHo
         detail: { ...detail, job: { ...detail.job, status: "committed", revision: result.revision } },
         importStep: 5,
         historicalSummary: null,
+        importResult: null,
       });
       await refreshAfterWrite(detail.job.id, picked).catch(markRefresh(detail.job.id, picked, "committed"));
     },
@@ -406,12 +472,14 @@ export function createImportWorkflow(request: RequestFn, hooks: ImportWorkflowHo
       const result = await json<{ revision: number }>(`/imports/${detail.job.id}/revert`, {
         method: "POST",
         body: JSON.stringify({ revision: detail.job.revision, reason }),
-      });
+      }).catch((cause) => recoverWrite(cause, detail.job, picked, "reverted"));
+      if (!result) return void (owns(detail.job.id, picked) && onWritten());
       if (!owns(detail.job.id, picked)) return void (await reloadJobs().catch(() => undefined));
       set({
         detail: { ...detail, job: { ...detail.job, status: "reverted", revision: result.revision } },
         importStep: 5,
         historicalSummary: null,
+        importResult: null,
       });
       onWritten();
       await refreshAfterWrite(detail.job.id, picked).catch(markRefresh(detail.job.id, picked, "reverted"));
