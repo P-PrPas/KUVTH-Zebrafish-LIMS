@@ -114,6 +114,8 @@ def validate_write_context(request: Request, state: State | None, body: Any, kin
         raise APIError(400, "invalid_context", "X-Device-Id ต้องมีความยาว 1-64 ตัวอักษร")
     if kind == "operator" and state is not None:
         require_active_operator(state, operator_id)
+    elif kind == "operator_bootstrap" and state is not None and operator_id not in state.entities["operators"]:
+        operator_id = ""  # Nothing to attribute the write to yet; the database rejects an unknown operator.
     try:
         UUID(key)
     except ValueError as error:

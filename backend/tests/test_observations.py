@@ -4,6 +4,9 @@ from datetime import UTC, datetime, timedelta
 
 from test_experiments import create_batch, headers
 
+from chronofish.domain.state import State
+from chronofish.services.fish import latest_embryo_observation
+
 
 def setup_embryo(client, write_headers, count=1):
     batch, donor = create_batch(client, write_headers)
@@ -595,3 +598,49 @@ def test_new_timing_version_only_applies_to_new_batches(client, write_headers):
     assert old_batch["timingProfileId"] == old_profile_id
     assert new_batch_response.status_code == 201, new_batch_response.text
     assert new_batch_response.json()["timingProfileId"] == new_profile_id
+
+
+def test_correcting_a_mistaken_death_reopens_the_embryo(client, write_headers):
+    _batch, lot, embryo, activated = setup_embryo(client, write_headers)
+    observed = (datetime.fromisoformat(activated.replace("Z", "+00:00")) + timedelta(hours=1)).isoformat()
+    saved = client.post(
+        "/api/v1/observations/embryo",
+        headers=headers(write_headers, 390),
+        json={
+            "observations": [
+                {
+                    "clientUuid": "01900000-0000-7000-8000-000000000390",
+                    "embryoId": embryo["id"],
+                    "stageCode": "stage_02_2C",
+                    "observedAt": observed,
+                    "outcome": "DEAD",
+                    "condition": "NORMAL",
+                }
+            ]
+        },
+    ).json()["results"][0]
+    embryos = f"/api/v1/injection-lots/{lot['id']}/embryos?aliveOnly=true"
+    assert client.get(embryos).json()["items"] == []
+
+    corrected = client.patch(
+        f"/api/v1/observations/embryo/{saved['id']}",
+        headers=headers(write_headers, 391),
+        json={"outcome": "ALIVE", "correctionReason": "Recorded on the wrong embryo"},
+    )
+
+    assert corrected.status_code == 200, corrected.text
+    reopened = client.get(embryos).json()["items"]
+    assert [item["id"] for item in reopened] == [embryo["id"]]
+    assert not reopened[0].get("exitAt") and not reopened[0].get("exitStageCode")
+
+
+def test_pending_count_and_list_agree_when_two_observations_share_a_time():
+    at = "2026-01-01T00:00:00Z"
+    state = State()
+    state.observations = {
+        "late-stage": {"embryoId": "e", "observedAt": at, "stageCode": "stage_05_16C", "outcome": "DEAD"},
+        "early-stage": {"embryoId": "e", "observedAt": at, "stageCode": "stage_01_1C", "outcome": "ALIVE"},
+    }
+    assert latest_embryo_observation(state, "e")["outcome"] == "DEAD"
+    state.observations = dict(reversed(state.observations.items()))
+    assert latest_embryo_observation(state, "e")["outcome"] == "DEAD"

@@ -227,8 +227,8 @@ def create_app(config: Config | None = None, store: Store | None = None, mailer:
     app.include_router(build_observations_router(store))
     app.include_router(build_fish_router(store))
     app.include_router(build_import_router(store))
-    app.include_router(build_analytics_router(store))
-    app.include_router(build_export_router(store))
+    app.include_router(build_analytics_router())
+    app.include_router(build_export_router())
     app.include_router(build_audit_router(store))
 
     @app.exception_handler(APIError)

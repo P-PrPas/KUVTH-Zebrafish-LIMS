@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import copy
-from datetime import datetime, timedelta
+from collections import defaultdict
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Query, Request
 
@@ -13,53 +13,38 @@ from ...domain.rules import (
     condition_valid,
     default_expected_hpa,
     deviation_label,
+    first_abnormal_fields,
     is_backdated,
-    promotion_eligible_at,
     round4,
     stage_code,
     stage_label,
     stage_number,
 )
-from ...domain.state import State
+from ...domain.state import State, select
 from ...runtime.edit_policy import recent_creator
 from ...runtime.errors import APIError
 from ...runtime.mutations import audit
 from ...runtime.values import iso_now, normalize, parse_datetime, utc_now, uuid7
-from ...services.fish import abnormal_observations, find_fish_for_embryo, recompute_fish, record_disability
+from ...services.fish import (
+    embryo_observations,
+    find_fish_for_embryo,
+    is_disability_record,
+    latest_embryo_observation,
+    observation_order,
+    open_embryos,
+    promotable_embryos,
+    recompute_fish,
+    record_disability,
+)
 from ...store import Store
+from ..deps import ReadState
 
-BANGKOK = ZoneInfo("Asia/Bangkok")
 EMBRYO_OUTCOMES = {"ALIVE", "DEAD", "DEGENERATED", "NOT_OBSERVED"}
 
 
-def _latest_embryo_observation(state: State, embryo_id: str) -> dict[str, Any] | None:
-    values = [
-        item
-        for item in state.observations.values()
-        if item.get("embryoId") == embryo_id and item.get("deletedAt") is None
-    ]
-    # Stage order breaks ties so two observations recorded at the same instant
-    # do not resolve on dict order.
-    return max(
-        values,
-        key=lambda item: (str(item.get("observedAt", "")), stage_number(str(item.get("stageCode", "")))),
-        default=None,
-    )
-
-
 def _terminal_embryo_observation(state: State, embryo_id: str) -> dict[str, Any] | None:
-    values = [
-        item
-        for item in state.observations.values()
-        if item.get("embryoId") == embryo_id
-        and item.get("deletedAt") is None
-        and item.get("outcome") in {"DEAD", "DEGENERATED"}
-    ]
-    return min(
-        values,
-        key=lambda item: (str(item.get("observedAt", "")), stage_number(str(item.get("stageCode", "")))),
-        default=None,
-    )
+    ended = [item for item in embryo_observations(state, embryo_id) if item.get("outcome") in {"DEAD", "DEGENERATED"}]
+    return min(ended, key=observation_order, default=None)
 
 
 def _profile_entries_for_lot(state: State, lot: dict[str, Any]) -> list[dict[str, Any]]:
@@ -84,11 +69,8 @@ def _interval_metrics(
 ) -> tuple[float, float, float] | None:
     earlier = [
         item
-        for item in state.observations.values()
-        if item.get("embryoId") == embryo_id
-        and item.get("deletedAt") is None
-        and item.get("id") != exclude_id
-        and 0 < stage_number(str(item.get("stageCode", ""))) < order
+        for item in embryo_observations(state, embryo_id)
+        if item.get("id") != exclude_id and 0 < stage_number(str(item.get("stageCode", ""))) < order
     ]
     previous = max(earlier, key=lambda item: stage_number(str(item.get("stageCode", ""))), default=None)
     if not previous:
@@ -101,12 +83,7 @@ def _interval_metrics(
 def _recompute_intervals(state: State, embryo_id: str) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     changes = []
     observations = sorted(
-        (
-            item
-            for item in state.observations.values()
-            if item.get("embryoId") == embryo_id and item.get("deletedAt") is None
-        ),
-        key=lambda item: stage_number(str(item.get("stageCode", ""))),
+        embryo_observations(state, embryo_id), key=lambda item: stage_number(str(item.get("stageCode", "")))
     )
     previous = None
     for item in observations:
@@ -128,15 +105,10 @@ def _recompute_embryo(state: State, embryo_id: str) -> None:
     embryo = state.entities["embryos"].get(embryo_id)
     if not embryo:
         return
-    values = [
-        item
-        for item in state.observations.values()
-        if item.get("embryoId") == embryo_id and item.get("deletedAt") is None
-    ]
     terminal = _terminal_embryo_observation(state, embryo_id)
     abnormal = min(
-        abnormal_observations(values, "embryoId", embryo_id),
-        key=lambda item: (str(item.get("observedAt", "")), stage_number(str(item.get("stageCode", "")))),
+        (item for item in embryo_observations(state, embryo_id) if is_disability_record(item)),
+        key=observation_order,
         default=None,
     )
     embryo["isDisabled"] = abnormal is not None
@@ -148,19 +120,15 @@ def _recompute_embryo(state: State, embryo_id: str) -> None:
         "firstAbnormalAgeDays",
     )
     if abnormal:
-        observed = parse_datetime(str(abnormal["observedAt"]))
         lot = state.entities["injection-lots"].get(str(embryo.get("injectionLotId")), {})
-        activated = parse_datetime(str(lot["activatedAt"]))
         embryo.update(
-            {
-                "firstAbnormalObservationId": abnormal["id"],
-                "firstAbnormalStageCode": abnormal["stageCode"],
-                "firstAbnormalStageId": _stage_definition_id(state, embryo, str(abnormal["stageCode"])),
-                "firstAbnormalOn": observed.astimezone(BANGKOK).date().isoformat(),
-                "firstAbnormalAgeDays": (
-                    observed.astimezone(BANGKOK).date() - activated.astimezone(BANGKOK).date()
-                ).days,
-            }
+            first_abnormal_fields(
+                str(abnormal["id"]),
+                str(abnormal["stageCode"]),
+                _stage_definition_id(state, embryo, str(abnormal["stageCode"])),
+                parse_datetime(str(abnormal["observedAt"])),
+                parse_datetime(str(lot["activatedAt"])),
+            )
         )
     else:
         for field in abnormal_fields:
@@ -221,29 +189,12 @@ def _validate_observation(
     return None
 
 
-def _pending_promotions(state: State, now: datetime) -> int:
-    count = 0
-    for embryo in state.entities["embryos"].values():
-        if embryo.get("active") is False or embryo.get("deletedAt") is not None or embryo.get("exitReason"):
-            continue
-        latest = _latest_embryo_observation(state, str(embryo["id"]))
-        if not latest or latest.get("outcome") != "ALIVE":
-            continue
-        lot = state.entities["injection-lots"].get(str(embryo.get("injectionLotId")), {})
-        batch = state.entities["batches"].get(str(lot.get("batchId")), {})
-        protocol = state.entities["protocols"].get(str(batch.get("protocolId")), {})
-        if lot.get("activatedAt") and promotion_eligible_at(
-            False, True, parse_datetime(str(lot["activatedAt"])), now, int(protocol.get("stage1MaxAgeDays", 5))
-        ):
-            count += 1
-    return count
-
-
 def build_observations_router(store: Store) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
     @router.get("/due-checkpoints")
     def due_checkpoints(
+        state: ReadState,
         siteId: str | None = None,
         operatorId: str | None = None,
         batchId: str | None = None,
@@ -254,14 +205,16 @@ def build_observations_router(store: Store) -> APIRouter:
         dateFrom: str | None = None,
         dateTo: str | None = None,
     ) -> dict[str, Any]:
-        state, now = store.snapshot(), utc_now()
+        now = utc_now()
+        embryos_by_lot: defaultdict[str, list[str]] = defaultdict(list)
+        for embryo in open_embryos(state):
+            embryos_by_lot[str(embryo.get("injectionLotId"))].append(str(embryo["id"]))
         observed_order: dict[str, int] = {}
-        for observation in state.observations.values():
-            if observation.get("deletedAt") is None:
-                embryo_id = str(observation.get("embryoId") or "")
-                observed_order[embryo_id] = max(
-                    observed_order.get(embryo_id, 0), stage_number(str(observation.get("stageCode") or ""))
-                )
+        for observation in embryo_observations(state, *(id for ids in embryos_by_lot.values() for id in ids)):
+            embryo_id = str(observation["embryoId"])
+            observed_order[embryo_id] = max(
+                observed_order.get(embryo_id, 0), stage_number(str(observation.get("stageCode") or ""))
+            )
         overdue, upcoming = [], []
         for lot in state.entities["injection-lots"].values():
             if lot.get("active") is False or lot.get("deletedAt") is not None or not lot.get("activatedAt"):
@@ -291,21 +244,10 @@ def build_observations_router(store: Store) -> APIRouter:
                 and str(batch.get("experimentDate", "")) > dateTo
             ):
                 continue
-            embryos = [
-                item
-                for item in state.entities["embryos"].values()
-                if item.get("injectionLotId") == lot["id"]
-                and item.get("active") is not False
-                and item.get("deletedAt") is None
-            ]
-            if not embryos:
+            embryo_ids = embryos_by_lot.get(str(lot["id"]))
+            if not embryo_ids:
                 continue
-            remaining = sum(not item.get("exitReason") for item in embryos)
-            if not remaining:
-                continue
-            completed_order = min(
-                26 if embryo.get("exitReason") else observed_order.get(str(embryo["id"]), 0) for embryo in embryos
-            )
+            completed_order = min(observed_order.get(embryo_id, 0) for embryo_id in embryo_ids)
             activated = parse_datetime(str(lot["activatedAt"]))
             first_upcoming = False
             for order in range(1, 27):
@@ -324,7 +266,7 @@ def build_observations_router(store: Store) -> APIRouter:
                     "dueAt": due_at.isoformat().replace("+00:00", "Z"),
                     "minutesLate": minutes,
                     "urgency": minutes,
-                    "embryosRemaining": remaining,
+                    "embryosRemaining": len(embryo_ids),
                 }
                 if minutes >= 0:
                     overdue.append(item)
@@ -333,12 +275,11 @@ def build_observations_router(store: Store) -> APIRouter:
                     first_upcoming = True
         overdue.sort(key=lambda item: int(item["minutesLate"]), reverse=True)
         upcoming.sort(key=lambda item: str(item["dueAt"]))
-        return {"overdue": overdue, "upcoming": upcoming, "pendingPromotionCount": _pending_promotions(state, now)}
+        return {"overdue": overdue, "upcoming": upcoming, "pendingPromotionCount": len(promotable_embryos(state, now))}
 
     @router.get("/injection-lots/{id}/checkpoints/{stageCode}")
-    def checkpoint(id: str, stageCode: str) -> dict[str, Any]:
+    def checkpoint(state: ReadState, id: str, stageCode: str) -> dict[str, Any]:
         lot_id, code = id, stageCode
-        state = store.snapshot()
         lot = state.entities["injection-lots"].get(lot_id)
         if not lot or lot.get("active") is False or lot.get("deletedAt") is not None:
             raise APIError(404, "not_found", "ไม่พบ injection lot")
@@ -348,25 +289,20 @@ def build_observations_router(store: Store) -> APIRouter:
         batch = state.entities["batches"].get(str(lot.get("batchId")), {})
         all_embryos = [
             embryo
-            for embryo in state.entities["embryos"].values()
-            if embryo.get("injectionLotId") == lot_id
-            and embryo.get("active") is not False
-            and embryo.get("deletedAt") is None
+            for embryo in select(state.entities["embryos"], "injectionLotId", lot_id)
+            if embryo.get("active") is not False and embryo.get("deletedAt") is None
         ]
+        select(state.observations, "embryoId", *(embryo["id"] for embryo in all_embryos))  # one read for the plate
         embryos = []
         for embryo in all_embryos:
             history = sorted(
-                (
-                    item
-                    for item in state.observations.values()
-                    if item.get("embryoId") == embryo.get("id") and item.get("deletedAt") is None
-                ),
+                embryo_observations(state, str(embryo["id"])),
                 key=lambda item: (str(item.get("observedAt", "")), str(item.get("id", ""))),
             )
             terminal = _terminal_embryo_observation(state, str(embryo["id"]))
             if embryo.get("exitReason") and not terminal:
                 continue
-            prior = terminal or _latest_embryo_observation(state, str(embryo["id"]))
+            prior = terminal or latest_embryo_observation(state, str(embryo["id"]))
             embryos.append(
                 {
                     "embryoId": embryo["id"],
@@ -437,6 +373,10 @@ def build_observations_router(store: Store) -> APIRouter:
             raw = body.get("observations")
             if not isinstance(raw, list) or len(raw) not in range(1, 201):
                 raise APIError(422, "validation_error", "observations ต้องมี 1 ถึง 200 รายการ")
+            # One read for the whole request instead of one per embryo.
+            embryo_ids = {str(item.get("embryoId")) for item in raw if isinstance(item, dict)}
+            select(state.entities["embryos"], "id", *embryo_ids)
+            select(state.observations, "embryoId", *embryo_ids)
             results = []
             touched = set()
             for item in raw:
@@ -444,17 +384,13 @@ def build_observations_router(store: Store) -> APIRouter:
                     results.append({"status": "rejected", "error": {"message": "รูปแบบ observation ไม่ถูกต้อง"}})
                     continue
                 client_id = str(item.get("clientUuid") or "")
-                existing = next(
-                    (value for value in state.observations.values() if value.get("clientUuid") == client_id), None
-                )
+                existing = next(iter(select(state.observations, "clientUuid", client_id)), None)
                 if not existing:
                     existing = next(
                         (
                             value
-                            for value in state.observations.values()
-                            if value.get("deletedAt") is None
-                            and value.get("embryoId") == item.get("embryoId")
-                            and value.get("stageCode") == item.get("stageCode")
+                            for value in embryo_observations(state, str(item.get("embryoId")))
+                            if value.get("stageCode") == item.get("stageCode")
                         ),
                         None,
                     )
@@ -560,7 +496,7 @@ def build_observations_router(store: Store) -> APIRouter:
             observation = state.observations.get(observation_id)
             if not observation or observation.get("deletedAt") is not None:
                 raise APIError(404, "not_found", "ไม่พบ observation")
-            own_recent = recent_creator(state, store, request, "embryo_observation", observation)
+            own_recent = recent_creator(state, request, "embryo_observation", observation)
             if request.state.user["role"] == "member" and not own_recent:
                 raise APIError(403, "correction_request_required", "Ask an admin to approve a correction request")
             old = copy.deepcopy(observation)
@@ -569,7 +505,7 @@ def build_observations_router(store: Store) -> APIRouter:
                     raise APIError(422, "validation_error", "reason is required")
                 if (
                     request.state.user["role"] == "member"
-                    and _latest_embryo_observation(state, str(observation["embryoId"])) != observation
+                    and latest_embryo_observation(state, str(observation["embryoId"])) != observation
                 ):
                     raise APIError(409, "not_latest", "Only the latest observation can be cancelled directly")
                 observation.update({"deletedAt": iso_now(), "overrideReason": reason.strip(), "updatedAt": iso_now()})
@@ -586,11 +522,8 @@ def build_observations_router(store: Store) -> APIRouter:
                 if message := _validate_observation(state, candidate, observation_id):
                     raise APIError(422, "validation_error", message)
                 if candidate["outcome"] in {"DEAD", "DEGENERATED"} and any(
-                    other.get("id") != observation_id
-                    and other.get("embryoId") == candidate["embryoId"]
-                    and other.get("deletedAt") is None
-                    and str(other.get("observedAt")) > str(candidate["observedAt"])
-                    for other in state.observations.values()
+                    other.get("id") != observation_id and str(other.get("observedAt")) > str(candidate["observedAt"])
+                    for other in embryo_observations(state, str(candidate["embryoId"]))
                 ):
                     raise APIError(422, "related_data_conflict", "A later embryo observation already exists")
                 lot = state.entities["injection-lots"][str(candidate["injectionLotId"])]

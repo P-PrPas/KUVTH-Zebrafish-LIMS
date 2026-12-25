@@ -4,24 +4,25 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Request
 
+from ...domain.state import State
 from ...services.analytics import ANALYTICS_FILTER_KEYS, Analytics
-from ...store import Store
+from ..deps import ReadState
 
 
 def query_dict(request: Request) -> dict[str, str]:
     return {key: value for key in ANALYTICS_FILTER_KEYS if (value := request.query_params.get(key))}
 
 
-def build_analytics_router(store: Store) -> APIRouter:
+def build_analytics_router() -> APIRouter:
     router = APIRouter(prefix="/api/v1/analytics")
 
-    def service(request: Request) -> Analytics:
-        return Analytics(store.snapshot(), query_dict(request))
+    def service(state: State, request: Request) -> Analytics:
+        return Analytics(state, query_dict(request))
 
     @router.get("/guest-dashboard")
-    def guest_dashboard() -> dict[str, Any]:
+    def guest_dashboard(state: ReadState) -> dict[str, Any]:
         # Only unfiltered totals; guests cannot drill into records or operator comparisons.
-        kpi = Analytics(store.snapshot(), {}).kpi()
+        kpi = Analytics(state, {}).kpi()
         return {
             "nBatches": kpi["stage1"]["nBatches"],
             "nActivated": kpi["stage1"]["nActivated"],
@@ -33,52 +34,56 @@ def build_analytics_router(store: Store) -> APIRouter:
 
     @router.get("/dashboard")
     def dashboard(
+        state: ReadState,
         request: Request,
         stage1GroupBy: Annotated[list[str] | None, Query()] = None,
         stage2GroupBy: Annotated[list[str] | None, Query()] = None,
     ) -> dict[str, Any]:
-        return service(request).dashboard(stage1GroupBy, stage2GroupBy)
+        return service(state, request).dashboard(stage1GroupBy, stage2GroupBy)
 
     @router.get("/kpi")
-    def kpi(request: Request) -> dict[str, Any]:
-        return service(request).kpi()
+    def kpi(state: ReadState, request: Request) -> dict[str, Any]:
+        return service(state, request).kpi()
 
     @router.get("/funnel")
-    def funnel(request: Request) -> dict[str, Any]:
-        return service(request).funnel()
+    def funnel(state: ReadState, request: Request) -> dict[str, Any]:
+        return service(state, request).funnel()
 
     @router.get("/survival")
     def survival(
+        state: ReadState,
         request: Request,
         groupBy: Annotated[list[str] | None, Query()] = None,
     ) -> dict[str, Any]:
-        return service(request).survival(groupBy)
+        return service(state, request).survival(groupBy)
 
     @router.get("/timing-deviation")
     def timing_deviation(
+        state: ReadState,
         request: Request,
         groupBy: Annotated[list[str] | None, Query()] = None,
     ) -> dict[str, Any]:
-        return service(request).timing_deviation(groupBy)
+        return service(state, request).timing_deviation(groupBy)
 
     @router.get("/abnormality-onset")
-    def abnormality_onset(request: Request) -> dict[str, Any]:
-        return service(request).abnormality_onset()
+    def abnormality_onset(state: ReadState, request: Request) -> dict[str, Any]:
+        return service(state, request).abnormality_onset()
 
     @router.get("/fish-survival")
     def fish_survival(
+        state: ReadState,
         request: Request,
         splitByCondition: bool = False,
         groupBy: Annotated[list[str] | None, Query()] = None,
     ) -> dict[str, Any]:
-        return service(request).fish_survival(splitByCondition, groupBy)
+        return service(state, request).fish_survival(splitByCondition, groupBy)
 
     @router.get("/observation-gaps")
-    def observation_gaps(request: Request) -> dict[str, Any]:
-        return service(request).observation_gaps()
+    def observation_gaps(state: ReadState, request: Request) -> dict[str, Any]:
+        return service(state, request).observation_gaps()
 
     @router.get("/pipeline")
-    def pipeline(request: Request) -> dict[str, Any]:
-        return service(request).pipeline()
+    def pipeline(state: ReadState, request: Request) -> dict[str, Any]:
+        return service(state, request).pipeline()
 
     return router

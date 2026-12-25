@@ -16,6 +16,7 @@ from ...runtime.errors import APIError
 from ...runtime.mutations import audit
 from ...runtime.values import iso_now, normalize, uuid7
 from ...store import Store
+from ..deps import ReadState
 
 CSV_COLUMNS = ("stage_order", "stage_code", "label", "expected_hpa")
 
@@ -95,15 +96,14 @@ def build_timing_router(store: Store) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
     @router.get("/protocols")
-    def protocols() -> dict[str, Any]:
-        items = list(store.snapshot().entities["protocols"].values())
+    def protocols(state: ReadState) -> dict[str, Any]:
+        items = list(state.entities["protocols"].values())
         items.sort(key=lambda item: (str(item.get("name", "")).casefold(), str(item.get("id", ""))))
         return {"items": items, "nextCursor": None}
 
     @router.get("/protocols/{id}/stages")
-    def stages(id: str) -> dict[str, Any]:
+    def stages(state: ReadState, id: str) -> dict[str, Any]:
         protocol_id = id
-        state = store.snapshot()
         if protocol_id not in state.entities["protocols"]:
             raise APIError(404, "not_found", "ไม่พบ protocol")
         profile = next(
@@ -124,12 +124,11 @@ def build_timing_router(store: Store) -> APIRouter:
         return {"items": items}
 
     @router.get("/timing-profiles/current")
-    def current(protocolId: str = Query(...)) -> dict[str, Any]:
+    def current(state: ReadState, protocolId: str = Query(...)) -> dict[str, Any]:
         try:
             UUID(protocolId)
         except ValueError as error:
             raise APIError(400, "invalid_query", "protocolId must be UUID") from error
-        state = store.snapshot()
         profile = next(
             (
                 copy.deepcopy(item)
@@ -143,10 +142,10 @@ def build_timing_router(store: Store) -> APIRouter:
         return profile
 
     @router.get("/timing-profiles")
-    def profiles(protocolId: str = Query(...)) -> dict[str, Any]:
+    def profiles(state: ReadState, protocolId: str = Query(...)) -> dict[str, Any]:
         items = [
             copy.deepcopy(item)
-            for item in store.snapshot().entities["timing-profiles"].values()
+            for item in state.entities["timing-profiles"].values()
             if item.get("protocolId") == protocolId
         ]
         items.sort(key=lambda item: item.get("version", 0), reverse=True)
@@ -255,8 +254,7 @@ def build_timing_router(store: Store) -> APIRouter:
     router.add_api_route("/timing-profiles", create_profile, methods=["POST"])
 
     @router.get("/timing-profiles/csv")
-    def export_csv(protocolId: str = Query(...)) -> Response:
-        state = store.snapshot()
+    def export_csv(state: ReadState, protocolId: str = Query(...)) -> Response:
         profile = next(
             (
                 item

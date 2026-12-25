@@ -11,6 +11,7 @@ from ...runtime.errors import APIError
 from ...runtime.mutations import audit
 from ...runtime.values import iso_now, normalize, uuid7
 from ...store import Store
+from ..deps import ReadState
 
 MASTER = {
     "experiment-groups": {"required": ("code", "name"), "unique": ("code",)},
@@ -88,12 +89,12 @@ def build_master_router(store: Store) -> APIRouter:
     for resource in MASTER:
 
         def handlers(current_resource: str):
-            async def list_endpoint(
+            def list_endpoint(
+                state: ReadState,
                 includeInactive: bool = Query(False),
                 cursor: str | None = None,
                 limit: int = Query(100, ge=1, le=500),
             ) -> dict[str, Any]:
-                state = store.snapshot()
                 items = [
                     copy.deepcopy(item)
                     for item in state.entities[current_resource].values()

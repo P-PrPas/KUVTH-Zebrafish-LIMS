@@ -6,12 +6,12 @@ import math
 from datetime import date, datetime
 from typing import Any
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, BackgroundTasks, Request
 
 from ...domain.plates import plate_wells
 from ...domain.rules import (
+    BANGKOK,
     age_days_on,
     condition_valid,
     fish_health_status_valid,
@@ -21,23 +21,25 @@ from ...domain.rules import (
     stage_label,
     stage_number,
 )
-from ...domain.state import State
+from ...domain.state import State, select
 from ...runtime.errors import APIError
 from ...runtime.mutations import WriteContext, audit
 from ...runtime.values import iso_now, normalize, parse_datetime, utc_now, uuid7
 from ...services.fish import (
     apply_fish_update,
+    embryo_observations,
     find_fish_for_embryo,
+    fish_observations,
     recompute_fish,
     record_disability,
     validate_fish_health,
 )
 from ...store import Store
+from ..deps import ReadState
 from .experiments import _lot_inputs, _validate_batch
 from .observations import _interval_metrics, _recompute_embryo, _recompute_intervals, _validate_observation
 
 LOGGER = logging.getLogger("chronofish.corrections")
-BANGKOK = ZoneInfo("Asia/Bangkok")
 FIELDS = {
     "auth_user": {"operatorId"},
     "experiment_batch": {
@@ -194,10 +196,9 @@ def _validate_and_apply(
     elif table == "experiment_batch":
         _validate_batch(state, candidate, target_id)
         experiment_date = date.fromisoformat(str(candidate["experimentDate"]))
-        for lot in state.entities["injection-lots"].values():
+        for lot in select(state.entities["injection-lots"], "batchId", target_id):
             if (
-                lot.get("batchId") == target_id
-                and lot.get("activatedAt")
+                lot.get("activatedAt")
                 and experiment_date > parse_datetime(str(lot["activatedAt"])).astimezone(BANGKOK).date()
             ):
                 raise APIError(422, "related_data_conflict", "Experiment date is after an injection lot activation")
@@ -216,11 +217,8 @@ def _validate_and_apply(
         if well is not None and well not in plate_wells(batch.get("wellPlateSize", 96)):
             raise APIError(422, "validation_error", "wellPosition is outside the selected Well Plate")
         if well and any(
-            other.get("id") != target_id
-            and other.get("injectionLotId") == item.get("injectionLotId")
-            and other.get("wellPosition") == well
-            and other.get("deletedAt") is None
-            for other in state.entities["embryos"].values()
+            other.get("id") != target_id and other.get("wellPosition") == well and other.get("deletedAt") is None
+            for other in select(state.entities["embryos"], "injectionLotId", item.get("injectionLotId"))
         ):
             raise APIError(409, "related_data_conflict", "Well position is already occupied")
         state.entities["embryos"][target_id] = candidate
@@ -229,11 +227,8 @@ def _validate_and_apply(
         if message := _validate_observation(state, candidate, target_id):
             raise APIError(422, "related_data_conflict", message)
         if candidate["outcome"] in {"DEAD", "DEGENERATED"} and any(
-            other.get("id") != target_id
-            and other.get("embryoId") == candidate["embryoId"]
-            and other.get("deletedAt") is None
-            and str(other.get("observedAt")) > str(candidate["observedAt"])
-            for other in state.observations.values()
+            other.get("id") != target_id and str(other.get("observedAt")) > str(candidate["observedAt"])
+            for other in embryo_observations(state, str(candidate["embryoId"]))
         ):
             raise APIError(422, "related_data_conflict", "A later embryo observation already exists")
         lot = state.entities["injection-lots"][str(candidate["injectionLotId"])]
@@ -312,11 +307,7 @@ def _validate_and_apply(
         if observed < born or observed > datetime.now(BANGKOK).date():
             raise APIError(422, "related_data_conflict", "Observation date is outside the fish lifetime")
         related = [
-            other
-            for other in state.fish_observations.values()
-            if other.get("id") != target_id
-            and other.get("cloneFishId") == candidate["cloneFishId"]
-            and other.get("deletedAt") is None
+            other for other in fish_observations(state, str(candidate["cloneFishId"])) if other.get("id") != target_id
         ]
         if candidate["outcome"] in {"DEAD", "FROZEN", "DISCARDED"} and any(
             str(other.get("observedOn")) > str(candidate["observedOn"]) for other in related
@@ -367,24 +358,12 @@ def build_corrections_router(store: Store) -> APIRouter:
         if item["conflict"]:
             item["currentValue"] = target.get(row["fieldName"]) if target else None
             item["currentLabel"] = _value_label(state, row["fieldName"], item["currentValue"])
-            query = getattr(store, "query_audits", None)
-            if query:
-                logs, _ = query(
-                    table=row["targetTable"],
-                    record_id=row["targetId"],
-                    operator_id=None,
-                    from_time=parse_datetime(row["createdAt"]),
-                    to_time=None,
-                    cursor=None,
-                    limit=100,
-                )
-            else:
-                logs = [
-                    entry
-                    for entry in state.audits
-                    if entry["tableName"] == row["targetTable"] and entry["recordId"] == row["targetId"]
-                ]
-                logs.sort(key=lambda entry: entry["occurredAt"], reverse=True)
+            logs, _ = store.query_audits(
+                table=row["targetTable"],
+                record_id=row["targetId"],
+                from_time=parse_datetime(row["createdAt"]),
+                limit=100,
+            )
             item["relatedAuditIds"] = [entry["id"] for entry in logs if str(entry["occurredAt"]) > row["createdAt"]][
                 :10
             ]
@@ -417,9 +396,8 @@ def build_corrections_router(store: Store) -> APIRouter:
             background.add_task(deliver)
 
     @router.get("")
-    def list_requests(request: Request) -> dict[str, Any]:
+    def list_requests(state: ReadState, request: Request) -> dict[str, Any]:
         user = request.state.user
-        state = store.snapshot()
         rows = []
         for row in state.correction_requests.values():
             if user["role"] == "admin" or row["requesterId"] == user["id"]:
@@ -444,13 +422,12 @@ def build_corrections_router(store: Store) -> APIRouter:
         return {"items": rows}
 
     @router.get("/markers")
-    def markers(request: Request, targetTable: str, targetId: str) -> dict[str, Any]:
-        state = store.snapshot()
+    def markers(state: ReadState, request: Request, targetTable: str, targetId: str) -> dict[str, Any]:
         _target(state, targetTable, targetId, request)
         pending = [
             row
-            for row in state.correction_requests.values()
-            if row["targetTable"] == targetTable and row["targetId"] == targetId and row["status"] == "pending"
+            for row in select(state.correction_requests, "targetId", targetId)
+            if row["targetTable"] == targetTable and row["status"] == "pending"
         ]
         return {
             "fields": sorted({row["fieldName"] for row in pending}),
@@ -494,8 +471,6 @@ def build_corrections_router(store: Store) -> APIRouter:
         user = request.state.user
         if table == "auth_user" and (user["role"] != "member" or target_id != user["id"]):
             raise APIError(403, "forbidden", "Only members can request a change to their own operator")
-        creator_query = getattr(store, "creator_for_record", None)
-        recorded_by = creator_query(table, target_id) if creator_query else None
 
         def operation(state: State):
             current = _target(state, table, target_id, request)
@@ -513,22 +488,12 @@ def build_corrections_router(store: Store) -> APIRouter:
             now, request_id = iso_now(), uuid7()
             if table == "auth_user":
                 _validate_and_apply(copy.deepcopy(state), request, table, target_id, field, value, reason)
-            original_actor = recorded_by or next(
-                (
-                    entry.get("actorUserId")
-                    for entry in state.audits
-                    if entry.get("tableName") == table
-                    and entry.get("recordId") == target_id
-                    and entry.get("action") == "INSERT"
-                ),
-                None,
-            )
             row = {
                 "id": request_id,
                 "requesterId": user["id"],
                 "requesterEmail": user["email"],
                 "recordedOperatorId": _operator_id(state, table, current),
-                "recordedByUserId": original_actor,
+                "recordedByUserId": user["id"] if table == "auth_user" else state.creator_of(table, target_id),
                 "targetTable": table,
                 "targetId": target_id,
                 "fieldName": field,
@@ -543,8 +508,6 @@ def build_corrections_router(store: Store) -> APIRouter:
                 "createdAt": now,
                 "updatedAt": now,
             }
-            if table == "auth_user":
-                row["recordedByUserId"] = user["id"]
             state.correction_requests[request_id] = row
             audit(state, request.state.write_context, "INSERT", "correction_request", request_id, None, row)
             return 201, row
@@ -637,7 +600,8 @@ def build_corrections_router(store: Store) -> APIRouter:
             return 200, row
 
         response = store.execute_mutation(request, body, operation)
-        row = store.snapshot().correction_requests[request_id]
+        with store.snapshot() as state:
+            row = state.correction_requests[request_id]
         users = request.app.state.auth.repository.list_users(utc_now())
         recipients = [row["requesterEmail"]]
         if decision == "approve":
@@ -668,8 +632,7 @@ def build_corrections_router(store: Store) -> APIRouter:
         return response
 
     @router.get("/{request_id}")
-    def detail(request_id: str, request: Request) -> dict[str, Any]:
-        state = store.snapshot()
+    def detail(state: ReadState, request_id: str, request: Request) -> dict[str, Any]:
         row = state.correction_requests.get(request_id)
         if not row or (request.state.user["role"] != "admin" and row["requesterId"] != request.state.user["id"]):
             raise APIError(404, "not_found", "Request not found")

@@ -3,6 +3,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from conftest import read_all
 from starlette.requests import Request
 
 from chronofish.runtime.errors import APIError
@@ -28,10 +29,10 @@ def mutation_request(key: int) -> Request:
 
 def test_snapshot_is_an_isolated_deep_copy():
     store = MemoryStore()
-    snapshot = store.snapshot()
+    snapshot = read_all(store)
     snapshot.entities["operators"]["00000000-0000-7000-8000-000000000001"]["name"] = "Changed"
 
-    assert store.snapshot().entities["operators"]["00000000-0000-7000-8000-000000000001"]["name"] == "Demo operator"
+    assert read_all(store).entities["operators"]["00000000-0000-7000-8000-000000000001"]["name"] == "Demo operator"
 
 
 def test_failed_mutation_leaves_state_untouched():
@@ -43,7 +44,7 @@ def test_failed_mutation_leaves_state_untouched():
 
     with pytest.raises(APIError):
         store.execute_mutation(mutation_request(1), {}, fail)
-    assert store.snapshot().entities["sites"] == {}
+    assert read_all(store).entities["sites"] == {}
 
 
 def test_successful_mutation_commits_working_copy_atomically():
@@ -55,7 +56,7 @@ def test_successful_mutation_commits_working_copy_atomically():
         return 201, {"id": "site"}
 
     assert store.execute_mutation(mutation_request(2), {}, save).status_code == 201
-    snapshot = store.snapshot()
+    snapshot = read_all(store)
     assert set(snapshot.entities["sites"]) == {"site"}
     assert set(snapshot.entities["fish-boxes"]) == {"box"}
 
@@ -84,4 +85,4 @@ def test_concurrent_mutations_are_serialized_by_the_lock():
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         assert list(pool.map(mutate, range(8))) == [201] * 8
-    assert len(store.snapshot().entities["sites"]) == 8
+    assert len(read_all(store).entities["sites"]) == 8

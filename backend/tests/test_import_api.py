@@ -10,6 +10,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from conftest import read_all
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 from openpyxl.utils.cell import column_index_from_string
@@ -117,9 +118,7 @@ def test_v5_forms_inspect_download_validate_commit_and_atomic_failure(import_cli
     response = client.post(f"/api/v1/imports/{created['job']['id']}/confirm-template", json={"revision": 1})
     assert response.status_code == 200, response.text
     fish = next(
-        f
-        for f in client.app.state.store.snapshot().entities["fish"].values()
-        if f["fishCode"] == book[FISH]["A9"].value
+        f for f in read_all(client.app.state.store).entities["fish"].values() if f["fishCode"] == book[FISH]["A9"].value
     )
     assert fish["isDisabled"] and fish["disabilityAtRegistration"]
     assert fish["condition"] == "ABNORMAL"

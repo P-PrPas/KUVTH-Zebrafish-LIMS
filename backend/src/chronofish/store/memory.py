@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import copy
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from fastapi import Request
@@ -31,9 +34,38 @@ class MemoryStore:
         self.idempotency: dict[str, StoredResponse] = {}
         self.lock = threading.RLock()
 
-    def snapshot(self) -> State:
+    @contextmanager
+    def snapshot(self) -> Iterator[State]:
         with self.lock:
-            return copy.deepcopy(self.state)
+            state = copy.deepcopy(self.state)
+        yield state
+
+    def query_audits(
+        self,
+        *,
+        table: str | None,
+        record_id: str | None,
+        audit_id: str | None = None,
+        operator_id: str | None = None,
+        from_time: datetime | None = None,
+        to_time: datetime | None = None,
+        cursor: tuple[datetime, str] | None = None,
+        limit: int,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        wanted = {"tableName": table, "recordId": record_id, "id": audit_id, "operatorId": operator_id}
+        found = []
+        with self.lock:
+            for item in self.state.audits:
+                position = parse_datetime(str(item["occurredAt"])), str(item["id"])
+                if (
+                    all(value is None or item.get(field) == value for field, value in wanted.items())
+                    and (not from_time or position[0] >= from_time)
+                    and (not to_time or position[0] <= to_time)
+                    and (not cursor or position < cursor)
+                ):
+                    found.append((position, copy.deepcopy(item)))
+        found.sort(key=lambda entry: entry[0], reverse=True)
+        return [item for _, item in found[:limit]], len(found) > limit
 
     def execute_mutation(self, request: Request, body: Any, operation: Mutation) -> Response:
         with self.lock:

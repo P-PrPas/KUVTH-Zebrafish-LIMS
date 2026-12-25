@@ -4,11 +4,11 @@ import copy
 from datetime import date, datetime
 from typing import Any
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Query, Request
 
 from ...domain.rules import (
+    BANGKOK,
     age_days_on,
     condition_valid,
     fish_health_status_valid,
@@ -17,7 +17,7 @@ from ...domain.rules import (
     stage_label,
     stage_number,
 )
-from ...domain.state import State
+from ...domain.state import State, select
 from ...runtime.edit_policy import recent_creator
 from ...runtime.errors import APIError
 from ...runtime.mutations import audit
@@ -25,12 +25,15 @@ from ...runtime.values import iso_now, normalize, parse_datetime, utc_now, uuid7
 from ...services.fish import (
     SEX_VALUES,
     apply_fish_update,
+    embryo_observations,
     enrich_fish,
     find_fish_for_embryo,
     fish_box_is_assignable,
+    fish_observations,
     fish_was_alive_on,
     is_disability_record,
     latest_embryo_observation,
+    promotable_embryos,
     promotion_threshold,
     recompute_fish,
     record_disability,
@@ -38,8 +41,8 @@ from ...services.fish import (
     validate_fish_health,
 )
 from ...store import Store
+from ..deps import ReadState
 
-BANGKOK = ZoneInfo("Asia/Bangkok")
 SPECIMEN_KINDS = {"CL", "CLA", "RT", "DC"}
 SPECIMEN_TYPES = {"WHOLE_EMBRYO", "CAUDAL_FIN_CLIP", "ANAL_FIN_CLIP", "LEFTOVER_CELLS", "WHOLE_ADULT", "UNKNOWN"}
 SPECIMEN_PRESERVATION_STATES = {"FRESH", "CRYOPRESERVED", "UNKNOWN"}
@@ -80,34 +83,19 @@ def build_fish_router(store: Store) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
     @router.get("/promotions/pending")
-    def pending_promotions(siteId: str | None = None) -> dict[str, Any]:
-        state, now = store.snapshot(), utc_now()
+    def pending_promotions(state: ReadState, siteId: str | None = None) -> dict[str, Any]:
+        now = utc_now()
         candidates = []
         next_no = state.next_fish_no
-        for embryo in state.entities["embryos"].values():
-            embryo_id = str(embryo.get("id"))
-            if (
-                embryo.get("active") is False
-                or embryo.get("deletedAt") is not None
-                or embryo.get("exitReason")
-                or find_fish_for_embryo(state, embryo_id)
-            ):
-                continue
-            latest = latest_embryo_observation(state, embryo_id)
-            lot = state.entities["injection-lots"].get(str(embryo.get("injectionLotId")))
-            batch = state.entities["batches"].get(str((lot or {}).get("batchId")))
-            if not latest or latest.get("outcome") != "ALIVE" or not lot or not batch:
-                continue
+        for embryo, latest, lot, batch in promotable_embryos(state, now):
             if siteId and batch.get("siteId") != siteId:
                 continue
             activated = parse_datetime(str(lot["activatedAt"]))
-            if not promotion_eligible_at(False, True, activated, now, promotion_threshold(state, batch)):
-                continue
             donor = state.entities["donor-cell-lines"].get(str(lot.get("donorCellLineId")), {})
             strain = str(donor.get("strain") or "")
             candidates.append(
                 {
-                    "embryoId": embryo_id,
+                    "embryoId": embryo["id"],
                     "embryoCode": embryo.get("embryoCode"),
                     "batchCode": batch.get("batchCode"),
                     "siteId": batch.get("siteId"),
@@ -250,6 +238,7 @@ def build_fish_router(store: Store) -> APIRouter:
 
     @router.get("/fish")
     def list_fish(
+        state: ReadState,
         status: str | None = None,
         siteId: str | None = None,
         boxId: str | None = None,
@@ -267,7 +256,6 @@ def build_fish_router(store: Store) -> APIRouter:
         cursor: str | None = None,
         limit: int = Query(100, ge=1, le=500),
     ) -> dict[str, Any]:
-        state = store.snapshot()
         items = []
         for fish in state.entities["fish"].values():
             if fish.get("active") is False or fish.get("deletedAt") is not None:
@@ -391,22 +379,17 @@ def build_fish_router(store: Store) -> APIRouter:
         return store.execute_mutation(request, body, operation)
 
     @router.get("/fish/{id}")
-    def get_fish(id: str, request: Request) -> dict[str, Any]:
+    def get_fish(state: ReadState, id: str, request: Request) -> dict[str, Any]:
         fish_id = id
-        state = store.snapshot()
         fish = state.entities["fish"].get(fish_id)
         if not fish or fish.get("active") is False or fish.get("deletedAt") is not None:
             raise APIError(404, "not_found", "ไม่พบปลา")
         result = enrich_fish(state, fish)
         result["canEditDirectly"] = request.state.user["role"] == "admin" or recent_creator(
-            state, store, request, "clone_fish", fish
+            state, request, "clone_fish", fish
         )
         result["observations"] = sorted(
-            (
-                copy.deepcopy(item)
-                for item in state.fish_observations.values()
-                if item.get("cloneFishId") == fish_id and item.get("deletedAt") is None
-            ),
+            copy.deepcopy(fish_observations(state, fish_id)),
             key=lambda item: str(item.get("observedOn", "")),
         )
         result["specimens"] = [
@@ -417,11 +400,7 @@ def build_fish_router(store: Store) -> APIRouter:
             and item.get("deletedAt") is None
         ]
         result["embryoTimeline"] = sorted(
-            (
-                copy.deepcopy(item)
-                for item in state.observations.values()
-                if item.get("embryoId") == fish.get("embryoId") and item.get("deletedAt") is None
-            ),
+            copy.deepcopy(embryo_observations(state, str(fish.get("embryoId")))),
             key=lambda item: str(item.get("observedAt", "")),
         )
         return result
@@ -441,7 +420,7 @@ def build_fish_router(store: Store) -> APIRouter:
             operational = changed_fields <= {"fishBoxId", "sex"} and (
                 "sex" not in changed_fields or current.get("sex") in (None, "UNKNOWN")
             )
-            own_recent = recent_creator(state, store, request, "clone_fish", current)
+            own_recent = recent_creator(state, request, "clone_fish", current)
             if request.state.user["role"] == "member" and not (operational or own_recent):
                 raise APIError(403, "correction_request_required", "Ask an admin to approve a correction request")
             if not (operational or own_recent) and (
@@ -463,9 +442,8 @@ def build_fish_router(store: Store) -> APIRouter:
         return store.execute_mutation(request, body, operation)
 
     @router.get("/fish/{id}/specimens")
-    def specimens(id: str) -> dict[str, Any]:
+    def specimens(state: ReadState, id: str) -> dict[str, Any]:
         fish_id = id
-        state = store.snapshot()
         return {
             "items": [
                 copy.deepcopy(item)
@@ -537,17 +515,19 @@ def build_fish_router(store: Store) -> APIRouter:
 
     @router.get("/fish/roll-call")
     def roll_call(
-        date_value: str | None = Query(None, alias="date"), siteId: str | None = None, boxId: str | None = None
+        state: ReadState,
+        date_value: str | None = Query(None, alias="date"),
+        siteId: str | None = None,
+        boxId: str | None = None,
     ) -> dict[str, Any]:
-        state = store.snapshot()
         value = date_value or datetime.now(BANGKOK).date().isoformat()
         try:
             observed_date = date.fromisoformat(value)
         except ValueError as error:
             raise APIError(422, "validation_error", "invalid Bangkok date") from error
         recorded_by_fish = {}
-        for observation in state.fish_observations.values():
-            if observation.get("observedOn") == value and observation.get("deletedAt") is None:
+        for observation in select(state.fish_observations, "observedOn", value):
+            if observation.get("deletedAt") is None:
                 recorded_by_fish.setdefault(str(observation.get("cloneFishId")), observation)
         items = []
         for fish in state.entities["fish"].values():
@@ -599,6 +579,10 @@ def build_fish_router(store: Store) -> APIRouter:
             raw = body.get("observations")
             if not isinstance(raw, list):
                 raise APIError(422, "validation_error", "ต้องระบุ observations")
+            # One read for the whole request instead of one per fish.
+            fish_ids = {str(item.get("cloneFishId")) for item in raw if isinstance(item, dict)}
+            select(state.entities["fish"], "id", *fish_ids)
+            select(state.fish_observations, "cloneFishId", *fish_ids)
             results = []
             for item in raw:
                 client_id = str(item.get("clientUuid") or "") if isinstance(item, dict) else ""
@@ -641,20 +625,17 @@ def build_fish_router(store: Store) -> APIRouter:
                     results.append({"clientUuid": client_id, "status": "rejected", "error": {"message": message}})
                     continue
                 record_disability(item)
-                existing = next(
-                    (
-                        value
-                        for value in state.fish_observations.values()
-                        if value.get("deletedAt") is None
-                        and (
-                            value.get("clientUuid") == client_id
-                            or (
-                                value.get("cloneFishId") == fish["id"] and value.get("observedOn") == item["observedOn"]
-                            )
-                        )
-                    ),
-                    None,
-                )
+                same_client = [
+                    value
+                    for value in select(state.fish_observations, "clientUuid", client_id)
+                    if value.get("deletedAt") is None
+                ]
+                same_day = [
+                    value
+                    for value in fish_observations(state, fish["id"])
+                    if value.get("observedOn") == item["observedOn"]
+                ]
+                existing = next(iter(same_client + same_day), None)
                 if existing:
                     results.append(
                         {
@@ -734,7 +715,7 @@ def build_fish_router(store: Store) -> APIRouter:
             observation = state.fish_observations.get(observation_id)
             if not observation or observation.get("deletedAt") is not None:
                 raise APIError(404, "not_found", "ไม่พบ observation")
-            own_recent = recent_creator(state, store, request, "fish_observation", observation)
+            own_recent = recent_creator(state, request, "fish_observation", observation)
             if request.state.user["role"] == "member" and not own_recent:
                 raise APIError(403, "correction_request_required", "Ask an admin to approve a correction request")
             old = copy.deepcopy(observation)
@@ -742,11 +723,8 @@ def build_fish_router(store: Store) -> APIRouter:
                 if not reason.strip():
                     raise APIError(422, "validation_error", "reason is required")
                 if request.state.user["role"] == "member" and any(
-                    other.get("id") != observation_id
-                    and other.get("cloneFishId") == observation["cloneFishId"]
-                    and other.get("deletedAt") is None
-                    and str(other.get("observedOn")) > str(observation["observedOn"])
-                    for other in state.fish_observations.values()
+                    other.get("id") != observation_id and str(other.get("observedOn")) > str(observation["observedOn"])
+                    for other in fish_observations(state, str(observation["cloneFishId"]))
                 ):
                     raise APIError(409, "not_latest", "Only the latest observation can be cancelled directly")
                 observation.update({"deletedAt": iso_now(), "overrideReason": reason.strip(), "updatedAt": iso_now()})
@@ -782,10 +760,8 @@ def build_fish_router(store: Store) -> APIRouter:
                     raise APIError(422, "validation_error", "invalid observedOn")
                 related = [
                     other
-                    for other in state.fish_observations.values()
+                    for other in fish_observations(state, str(candidate["cloneFishId"]))
                     if other.get("id") != observation_id
-                    and other.get("cloneFishId") == candidate["cloneFishId"]
-                    and other.get("deletedAt") is None
                 ]
                 if candidate["outcome"] in {"DEAD", "FROZEN", "DISCARDED"} and any(
                     str(other.get("observedOn")) > str(candidate["observedOn"]) for other in related

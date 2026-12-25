@@ -4,9 +4,9 @@ import statistics
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from ..domain.rules import (
+    BANGKOK,
     age_days_on,
     default_expected_hpa,
     round4,
@@ -18,7 +18,6 @@ from ..domain.state import State
 from ..runtime.values import parse_datetime, utc_now
 from .fish import enrich_fish
 
-BANGKOK = ZoneInfo("Asia/Bangkok")
 ANALYTICS_FILTER_KEYS = (
     "dateFrom",
     "dateTo",

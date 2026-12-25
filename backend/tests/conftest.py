@@ -1,27 +1,77 @@
 from __future__ import annotations
 
+import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import Engine, create_engine, text
 
 from chronofish.app import create_app
 from chronofish.config import Config
+from chronofish.domain.state import State
 from chronofish.services.mail import RecordingMailer
-from chronofish.store import MemoryStore
+from chronofish.store import MemoryStore, Store
+
+
+def read_all(store: Store) -> State:
+    """Everything the store holds, still usable after its snapshot has closed."""
+    with store.snapshot() as state:
+        for rows in (*state.entities.values(), state.observations, state.fish_observations):
+            len(rows)
+        return state
+
+
+# Set to a PostgreSQL server URL to run the API tests against real SQL, each test on its own database.
+API_TEST_SERVER = os.getenv("CHRONOFISH_API_TEST_SERVER", "")
+memory_only = pytest.mark.skipif(bool(API_TEST_SERVER), reason="reaches into the memory store")
+
+
+def _config(driver: str, url: str) -> Config:
+    migrations = Path(__file__).resolve().parents[1] / "db" / "migrations" / "postgres"
+    return Config(8080, "test", driver, url, (), (), migrations, 10, 5, session_cookie_secure=False)
+
+
+@pytest.fixture(scope="session")
+def migrated_database() -> Iterator[tuple[Engine, str]]:
+    from chronofish.store.sql import SQLStore
+
+    server = create_engine(f"{API_TEST_SERVER}/postgres", isolation_level="AUTOCOMMIT")
+    template = f"api_template_{uuid4().hex}"
+    with server.connect() as connection:
+        connection.execute(text(f"CREATE DATABASE {template}"))
+    SQLStore(_config("postgres", f"{API_TEST_SERVER}/{template}")).close()
+    yield server, template
+    with server.connect() as connection:
+        connection.execute(text(f"DROP DATABASE {template}"))
+    server.dispose()
 
 
 @pytest.fixture
-def store() -> MemoryStore:
-    return MemoryStore()
+def store(request: pytest.FixtureRequest) -> Iterator[Store]:
+    if not API_TEST_SERVER:
+        yield MemoryStore()
+        return
+    from chronofish.store.sql import SQLStore
+
+    server, template = request.getfixturevalue("migrated_database")
+    name = f"api_{uuid4().hex}"
+    with server.connect() as connection:
+        connection.execute(text(f"CREATE DATABASE {name} TEMPLATE {template}"))
+    store = SQLStore(_config("postgres", f"{API_TEST_SERVER}/{name}"))
+    yield store
+    store.close()
+    with server.connect() as connection:
+        connection.execute(text(f"DROP DATABASE {name} WITH (FORCE)"))
 
 
 @pytest.fixture
-def client(store: MemoryStore) -> TestClient:
+def client(store: Store) -> TestClient:
     config = Config(
         8080,
         "test",

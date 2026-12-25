@@ -6,14 +6,13 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request
 
+from ...domain.rules import BANGKOK
 from ...runtime.errors import APIError
 from ...store import Store
 
-BANGKOK = ZoneInfo("Asia/Bangkok")
 MAX_FILTER_LENGTH = 128
 
 
@@ -90,36 +89,16 @@ def build_audit_router(store: Store) -> APIRouter:
         from_time, to_time, cursor = _time(query.get("from")), _time(query.get("to")), _cursor(query.get("cursor"))
         if from_time and to_time and from_time > to_time:
             raise APIError(400, "invalid_query", "from must not be after to")
-        if query_audits := getattr(store, "query_audits", None):
-            page, more = query_audits(
-                table=table,
-                record_id=record_id,
-                audit_id=audit_id,
-                operator_id=operator_id,
-                from_time=from_time,
-                to_time=to_time,
-                cursor=cursor,
-                limit=limit,
-            )
-            return {"items": page, "nextCursor": _encode(page[-1]) if more and page else None}
-        items = []
-        for item in store.snapshot().audits:
-            occurred = _time(str(item.get("occurredAt", "")))
-            if table and item.get("tableName") != table:
-                continue
-            if record_id and item.get("recordId") != record_id:
-                continue
-            if audit_id and item.get("id") != audit_id:
-                continue
-            if operator_id and item.get("operatorId") != operator_id:
-                continue
-            if not occurred or from_time and occurred < from_time or to_time and occurred > to_time:
-                continue
-            if cursor and (occurred, str(item["id"])) >= cursor:
-                continue
-            items.append(item)
-        items.sort(key=lambda item: (_time(str(item["occurredAt"])), str(item["id"])), reverse=True)
-        page = items[:limit]
-        return {"items": page, "nextCursor": _encode(page[-1]) if len(items) > limit else None}
+        page, more = store.query_audits(
+            table=table,
+            record_id=record_id,
+            audit_id=audit_id,
+            operator_id=operator_id,
+            from_time=from_time,
+            to_time=to_time,
+            cursor=cursor,
+            limit=limit,
+        )
+        return {"items": page, "nextCursor": _encode(page[-1]) if more and page else None}
 
     return router
