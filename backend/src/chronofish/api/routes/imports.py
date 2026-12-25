@@ -361,7 +361,7 @@ def build_import_router(store: Any) -> APIRouter:
             raise APIError(400, "invalid_revision", "Provide the import revision")
         if not isinstance(reason, str):
             raise APIError(400, "invalid_reason", "Explain why the import is being reverted")
-        return repository.revert_fish_specimens(job_id, revision, actor, reason)
+        return repository.revert(job_id, revision, actor, reason)
 
     @router.get("/{job_id}/issues")
     def list_issues(request: Request, job_id: str, offset: int = 0, limit: int = 50) -> dict[str, Any]:
