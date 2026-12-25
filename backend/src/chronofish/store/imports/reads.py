@@ -30,6 +30,7 @@ def _source_changes(previous: Any, current: Any, prefix: str = "") -> list[dict[
 
 
 class ImportReads(ImportBase):
+    # Identifiers users recognise: (table, code column, memory resource, memory code key, item kind).
     RESULT_CODES = (
         ("experiment_batch", "batch_code", "batches", "batchCode", "batch"),
         ("clone_fish", "fish_code", "fish", "fishCode", "fish"),
