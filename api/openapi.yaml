@@ -1081,6 +1081,78 @@ paths:
               schema: { $ref: '#/components/schemas/Operator' }
         '409': { $ref: '#/components/responses/Conflict' }
 
+  /recipient-egg-breeds:
+    get:
+      tags: [Master data]
+      summary: List recipient egg breeds
+      operationId: listRecipientEggBreeds
+      parameters: [ $ref: '#/components/parameters/IncludeInactive' ]
+      responses:
+        '200':
+          description: Recipient egg breeds
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/RecipientEggBreed' }
+    post:
+      tags: [Master data]
+      summary: Create a recipient egg breed
+      operationId: createRecipientEggBreed
+      parameters: [ $ref: '#/components/parameters/OperatorId', $ref: '#/components/parameters/DeviceId', $ref: '#/components/parameters/IdempotencyKey', $ref: '#/components/parameters/ActorUserId' ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecipientEggBreedInput' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecipientEggBreed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /egg-holding-media:
+    get:
+      tags: [Master data]
+      summary: List egg holding media
+      operationId: listEggHoldingMedia
+      parameters: [ $ref: '#/components/parameters/IncludeInactive' ]
+      responses:
+        '200':
+          description: Egg holding media
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/EggHoldingMedium' }
+    post:
+      tags: [Master data]
+      summary: Create an egg holding medium
+      operationId: createEggHoldingMedium
+      parameters: [ $ref: '#/components/parameters/OperatorId', $ref: '#/components/parameters/DeviceId', $ref: '#/components/parameters/IdempotencyKey', $ref: '#/components/parameters/ActorUserId' ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EggHoldingMediumInput' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EggHoldingMedium' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
   /donor-strains:
     get:
       tags: [Master data]
@@ -1353,6 +1425,48 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Operator' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /recipient-egg-breeds/{id}:
+    parameters: [ $ref: '#/components/parameters/PathId' ]
+    patch:
+      tags: [Master data]
+      summary: Update or deactivate a recipient egg breed
+      operationId: updateRecipientEggBreed
+      parameters: [ $ref: '#/components/parameters/OperatorId', $ref: '#/components/parameters/DeviceId', $ref: '#/components/parameters/IdempotencyKey', $ref: '#/components/parameters/ActorUserId' ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecipientEggBreedPatchInput' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecipientEggBreed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /egg-holding-media/{id}:
+    parameters: [ $ref: '#/components/parameters/PathId' ]
+    patch:
+      tags: [Master data]
+      summary: Update or deactivate an egg holding medium
+      operationId: updateEggHoldingMedium
+      parameters: [ $ref: '#/components/parameters/OperatorId', $ref: '#/components/parameters/DeviceId', $ref: '#/components/parameters/IdempotencyKey', $ref: '#/components/parameters/ActorUserId' ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EggHoldingMediumPatchInput' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EggHoldingMedium' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
 
@@ -3372,6 +3486,44 @@ components:
         name: { type: string, minLength: 1, maxLength: 100 }
         active: { type: boolean }
 
+    RecipientEggBreed:
+      type: object
+      required: [id, code, active]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, examples: [TAB Taiwan] }
+        active: { type: boolean }
+    RecipientEggBreedInput:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string, minLength: 1, maxLength: 100 }
+    RecipientEggBreedPatchInput:
+      type: object
+      minProperties: 1
+      properties:
+        code: { type: string, minLength: 1, maxLength: 100, description: Only editable before the first lot is linked. }
+        active: { type: boolean, description: Deactivate active lots before deactivating their class. }
+
+    EggHoldingMedium:
+      type: object
+      required: [id, code, active]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, examples: [CSOF] }
+        active: { type: boolean }
+    EggHoldingMediumInput:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string, minLength: 1, maxLength: 100 }
+    EggHoldingMediumPatchInput:
+      type: object
+      minProperties: 1
+      properties:
+        code: { type: string, minLength: 1, maxLength: 100, description: Only editable before the first lot is linked. }
+        active: { type: boolean, description: Deactivate active lots before deactivating their class. }
+
     DonorStrain:
       type: object
       required: [id, code, active]
@@ -3434,6 +3586,7 @@ components:
       type: object
       required: [id, breed, label, active]
       properties:
+        breedId: { type: [string, 'null'], format: uuid }
         id: { type: string, format: uuid }
         breed: { type: string, examples: [TAB Taiwan] }
         lotDate: { type: [string, 'null'], format: date }
@@ -3442,8 +3595,12 @@ components:
         active: { type: boolean }
     RecipientEggLotInput:
       type: object
-      required: [breed, label]
+      required: [label]
+      anyOf:
+        - required: [breedId]
+        - required: [breed]
       properties:
+        breedId: { type: string, format: uuid }
         breed: { type: string, minLength: 1, maxLength: 100 }
         lotDate: { type: [string, 'null'], format: date }
         donorFishCode: { type: [string, 'null'], maxLength: 150 }
@@ -3453,6 +3610,7 @@ components:
       type: object
       minProperties: 1
       properties:
+        breedId: { type: string, format: uuid }
         breed: { type: string, minLength: 1, maxLength: 100 }
         lotDate: { type: [string, 'null'], format: date }
         donorFishCode: { type: [string, 'null'], maxLength: 150 }
@@ -3463,6 +3621,7 @@ components:
       type: object
       required: [id, lotCode, active]
       properties:
+        mediumId: { type: [string, 'null'], format: uuid }
         id: { type: string, format: uuid }
         lotCode: { type: string, examples: ['CSOF 2024-19'] }
         active: { type: boolean }
@@ -3470,12 +3629,14 @@ components:
       type: object
       required: [lotCode]
       properties:
+        mediumId: { type: string, format: uuid }
         lotCode: { type: string, minLength: 1, maxLength: 100 }
         active: { type: boolean, default: true }
     CsofLotPatchInput:
       type: object
       minProperties: 1
       properties:
+        mediumId: { type: string, format: uuid }
         lotCode: { type: string, minLength: 1, maxLength: 100 }
         active: { type: boolean }
 

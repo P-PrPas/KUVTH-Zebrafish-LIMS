@@ -49,7 +49,7 @@ def test_fastapi_registers_every_openapi_operation(client):
         if method in {"GET", "POST", "PUT", "PATCH", "DELETE"}
     }
     assert expected <= actual
-    assert len(expected) == 130
+    assert len(expected) == 136
 
 
 def test_declared_write_kinds_match_the_openapi_contract():

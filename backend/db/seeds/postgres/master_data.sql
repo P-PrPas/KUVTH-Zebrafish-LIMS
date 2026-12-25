@@ -70,3 +70,12 @@ SELECT * FROM (VALUES
     ('40000000-0000-7000-8000-000000000004', 'IVF',              'IVF control',               'IVF',              TRUE, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00')
 ) AS v(id, code, name, arm_type, active, created_at, updated_at)
 WHERE NOT EXISTS (SELECT 1 FROM treatment_group WHERE treatment_group.code = v.code);
+
+-- Reference classes only. Each lot is recorded separately when its identity is known.
+INSERT INTO recipient_egg_breed (id, code, created_at, updated_at) VALUES
+    ('32000000-0000-7000-8000-000000000001', 'TAB Taiwan', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+    ('32000000-0000-7000-8000-000000000002', 'Long Fin', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+ON CONFLICT (code_norm) DO NOTHING;
+INSERT INTO egg_holding_medium (id, code, created_at, updated_at) VALUES
+    ('33000000-0000-7000-8000-000000000001', 'CSOF', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+ON CONFLICT (code_norm) DO NOTHING;

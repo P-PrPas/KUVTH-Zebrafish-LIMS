@@ -134,8 +134,8 @@ describe("master data form", () => {
     const expected = [
       ["Operators", ["Name"]],
       ["Donor cells", ["Strain"]],
-      ["Recipient egg lots", ["Breed", "Egg stripping date", "Donor fish code", "Label"]],
-      ["Egg holding medium", ["Lot code", "Requested format: [medium name] YYYY-NN"]],
+      ["Recipient egg breeds", ["Breed", "Manage lots"]],
+      ["Egg holding medium", ["Medium name", "Manage lots"]],
       ["Treatment groups", ["Code", "Name", "Arm type"]],
       ["Fish boxes", ["Box code", "Site ID"]],
     ];
@@ -153,6 +153,46 @@ describe("master data form", () => {
       expect.arrayContaining(["Select", "KU"]),
     );
     root.unmount();
+  });
+
+  it("lists breed names once and only shows dates and identifiers in lot management", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const items = String(input).includes("/recipient-egg-breeds")
+          ? [
+              { id: "tab", code: "TAB Taiwan" },
+              { id: "lf", code: "Long Fin" },
+            ]
+          : String(input).includes("/recipient-egg-lots")
+            ? [{ id: "lot", breedId: "tab", label: "E1_2025-09-30" }]
+            : [];
+        return new Response(JSON.stringify({ items }));
+      }),
+    );
+    const element = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(element);
+    await act(async () => root.render(<MasterCatalog />));
+    async function click(name: string) {
+      await act(async () => {
+        Array.from(element.querySelectorAll("button"))
+          .find((button) => button.textContent === name)!
+          .click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+    await click("Recipient egg breeds");
+    expect(Array.from(element.querySelectorAll(".list-row strong"), (el) => el.textContent)).toEqual([
+      "TAB Taiwan",
+      "Long Fin",
+    ]);
+    expect(element.textContent).not.toContain("E1_2025-09-30");
+    expect(element.querySelectorAll("form input")).toHaveLength(1);
+    await click("Manage lots");
+    expect(element.textContent).toContain("E1_2025-09-30");
+    const select = element.querySelector("form select") as HTMLSelectElement;
+    expect(Array.from(select.options, (item) => item.value)).toEqual(["", "tab", "lf"]);
+    await act(async () => root.unmount());
   });
 
   it("lists strains once and writes batch changes against the selected batch", async () => {
@@ -277,6 +317,14 @@ describe("master data form", () => {
     expect(mediumTab).toBeTruthy();
     await act(async () => {
       mediumTab?.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.body.textContent).toContain("ชื่ออาหารเลี้ยงไข่");
+    expect(document.body.textContent).not.toContain("YYYY-NN");
+    await act(async () => {
+      Array.from(document.querySelectorAll("button"))
+        .find((button) => button.textContent === "จัดการล็อต")
+        ?.click();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(document.body.textContent).toContain("รูปแบบตามบรีฟ: [ชื่อ medium] YYYY-NN");

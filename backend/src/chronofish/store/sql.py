@@ -36,6 +36,8 @@ RESOURCE_TABLE = {
     "operators": "operator",
     "donor-strains": "donor_strain",
     "donor-cell-lines": "donor_cell_line",
+    "recipient-egg-breeds": "recipient_egg_breed",
+    "egg-holding-media": "egg_holding_medium",
     "recipient-egg-lots": "recipient_egg_lot",
     "csof-lots": "csof_lot",
     "experiment-groups": "experiment_group",
@@ -63,8 +65,10 @@ TABLE_COLUMNS = {
     "donor_cell_line": (
         "id strain_id strain preparation batch_code preservation sample_info active created_at updated_at deleted_at"
     ),
-    "recipient_egg_lot": "id breed lot_date donor_fish_code label active created_at updated_at deleted_at",
-    "csof_lot": "id lot_code active created_at updated_at deleted_at",
+    "recipient_egg_breed": "id code active created_at updated_at deleted_at",
+    "egg_holding_medium": "id code active created_at updated_at deleted_at",
+    "recipient_egg_lot": "id breed_id breed lot_date donor_fish_code label active created_at updated_at deleted_at",
+    "csof_lot": "id medium_id lot_code active created_at updated_at deleted_at",
     "experiment_group": "id code name description active created_at updated_at deleted_at",
     "treatment_group": "id code name arm_type active created_at updated_at deleted_at",
     "fish_box": "id box_code site_id active created_at updated_at deleted_at",

@@ -866,6 +866,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/recipient-egg-breeds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recipient egg breeds */
+        get: operations["listRecipientEggBreeds"];
+        put?: never;
+        /** Create a recipient egg breed */
+        post: operations["createRecipientEggBreed"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/egg-holding-media": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List egg holding media */
+        get: operations["listEggHoldingMedia"];
+        put?: never;
+        /** Create an egg holding medium */
+        post: operations["createEggHoldingMedium"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/donor-strains": {
         parameters: {
             query?: never;
@@ -1009,6 +1045,44 @@ export interface paths {
         head?: never;
         /** Update or deactivate an operator */
         patch: operations["updateOperator"];
+        trace?: never;
+    };
+    "/recipient-egg-breeds/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update or deactivate a recipient egg breed */
+        patch: operations["updateRecipientEggBreed"];
+        trace?: never;
+    };
+    "/egg-holding-media/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update or deactivate an egg holding medium */
+        patch: operations["updateEggHoldingMedium"];
         trace?: never;
     };
     "/donor-strains/{id}": {
@@ -2300,6 +2374,38 @@ export interface components {
             name?: string;
             active?: boolean;
         };
+        RecipientEggBreed: {
+            /** Format: uuid */
+            id: string;
+            /** @example TAB Taiwan */
+            code: string;
+            active: boolean;
+        };
+        RecipientEggBreedInput: {
+            code: string;
+        };
+        RecipientEggBreedPatchInput: {
+            /** @description Only editable before the first lot is linked. */
+            code?: string;
+            /** @description Deactivate active lots before deactivating their class. */
+            active?: boolean;
+        };
+        EggHoldingMedium: {
+            /** Format: uuid */
+            id: string;
+            /** @example CSOF */
+            code: string;
+            active: boolean;
+        };
+        EggHoldingMediumInput: {
+            code: string;
+        };
+        EggHoldingMediumPatchInput: {
+            /** @description Only editable before the first lot is linked. */
+            code?: string;
+            /** @description Deactivate active lots before deactivating their class. */
+            active?: boolean;
+        };
         DonorStrain: {
             /** Format: uuid */
             id: string;
@@ -2360,6 +2466,8 @@ export interface components {
         };
         RecipientEggLot: {
             /** Format: uuid */
+            breedId?: string | null;
+            /** Format: uuid */
             id: string;
             /** @example TAB Taiwan */
             breed: string;
@@ -2371,15 +2479,19 @@ export interface components {
             active: boolean;
         };
         RecipientEggLotInput: {
-            breed: string;
+            /** Format: uuid */
+            breedId?: string;
+            breed?: string;
             /** Format: date */
             lotDate?: string | null;
             donorFishCode?: string | null;
             label: string;
             /** @default true */
             active: boolean;
-        };
+        } | unknown | unknown;
         RecipientEggLotPatchInput: {
+            /** Format: uuid */
+            breedId?: string;
             breed?: string;
             /** Format: date */
             lotDate?: string | null;
@@ -2389,17 +2501,23 @@ export interface components {
         };
         CsofLot: {
             /** Format: uuid */
+            mediumId?: string | null;
+            /** Format: uuid */
             id: string;
             /** @example CSOF 2024-19 */
             lotCode: string;
             active: boolean;
         };
         CsofLotInput: {
+            /** Format: uuid */
+            mediumId?: string;
             lotCode: string;
             /** @default true */
             active: boolean;
         };
         CsofLotPatchInput: {
+            /** Format: uuid */
+            mediumId?: string;
             lotCode?: string;
             active?: boolean;
         };
@@ -5251,6 +5369,124 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    listRecipientEggBreeds: {
+        parameters: {
+            query?: {
+                /** @description Include deactivated rows. Off by default so dropdowns stay clean (FR-111). */
+                includeInactive?: components["parameters"]["IncludeInactive"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recipient egg breeds */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["RecipientEggBreed"][];
+                    };
+                };
+            };
+        };
+    };
+    createRecipientEggBreed: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Experimental operator associated with the recorded work. */
+                "X-Operator-Id": components["parameters"]["OperatorId"];
+                /** @description Stable per-device identifier generated on first use and kept in local storage. */
+                "X-Device-Id": components["parameters"]["DeviceId"];
+                /** @description Stable key for one logical mutation. Replays return the original result. */
+                "X-Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Account id for this write; must match the authenticated session. */
+                "X-Actor-User-Id": components["parameters"]["ActorUserId"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecipientEggBreedInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecipientEggBreed"];
+                };
+            };
+            409: components["responses"]["Conflict"];
+        };
+    };
+    listEggHoldingMedia: {
+        parameters: {
+            query?: {
+                /** @description Include deactivated rows. Off by default so dropdowns stay clean (FR-111). */
+                includeInactive?: components["parameters"]["IncludeInactive"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Egg holding media */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["EggHoldingMedium"][];
+                    };
+                };
+            };
+        };
+    };
+    createEggHoldingMedium: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Experimental operator associated with the recorded work. */
+                "X-Operator-Id": components["parameters"]["OperatorId"];
+                /** @description Stable per-device identifier generated on first use and kept in local storage. */
+                "X-Device-Id": components["parameters"]["DeviceId"];
+                /** @description Stable key for one logical mutation. Replays return the original result. */
+                "X-Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Account id for this write; must match the authenticated session. */
+                "X-Actor-User-Id": components["parameters"]["ActorUserId"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EggHoldingMediumInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EggHoldingMedium"];
+                };
+            };
+            409: components["responses"]["Conflict"];
+        };
+    };
     listDonorStrains: {
         parameters: {
             query?: {
@@ -5695,6 +5931,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Operator"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    updateRecipientEggBreed: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Experimental operator associated with the recorded work. */
+                "X-Operator-Id": components["parameters"]["OperatorId"];
+                /** @description Stable per-device identifier generated on first use and kept in local storage. */
+                "X-Device-Id": components["parameters"]["DeviceId"];
+                /** @description Stable key for one logical mutation. Replays return the original result. */
+                "X-Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Account id for this write; must match the authenticated session. */
+                "X-Actor-User-Id": components["parameters"]["ActorUserId"];
+            };
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecipientEggBreedPatchInput"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecipientEggBreed"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    updateEggHoldingMedium: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Experimental operator associated with the recorded work. */
+                "X-Operator-Id": components["parameters"]["OperatorId"];
+                /** @description Stable per-device identifier generated on first use and kept in local storage. */
+                "X-Device-Id": components["parameters"]["DeviceId"];
+                /** @description Stable key for one logical mutation. Replays return the original result. */
+                "X-Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Account id for this write; must match the authenticated session. */
+                "X-Actor-User-Id": components["parameters"]["ActorUserId"];
+            };
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EggHoldingMediumPatchInput"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EggHoldingMedium"];
                 };
             };
             404: components["responses"]["NotFound"];

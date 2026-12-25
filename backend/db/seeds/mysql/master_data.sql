@@ -42,3 +42,10 @@ INSERT IGNORE INTO treatment_group (id, code, name, arm_type, active, created_at
     ('40000000-0000-7000-8000-000000000002', 'RK701',            'SCNT + RK701',             'SCNT',             TRUE, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
     ('40000000-0000-7000-8000-000000000003', 'NATURAL_BREEDING', 'Natural breeding control', 'NATURAL_BREEDING', TRUE, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
     ('40000000-0000-7000-8000-000000000004', 'IVF',              'IVF control',              'IVF',              TRUE, '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+
+-- Reference classes only. Each lot is recorded separately when its identity is known.
+INSERT IGNORE INTO recipient_egg_breed (id, code, created_at, updated_at) VALUES
+    ('32000000-0000-7000-8000-000000000001', 'TAB Taiwan', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+    ('32000000-0000-7000-8000-000000000002', 'Long Fin', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+INSERT IGNORE INTO egg_holding_medium (id, code, created_at, updated_at) VALUES
+    ('33000000-0000-7000-8000-000000000001', 'CSOF', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);

@@ -335,7 +335,7 @@ def test_main_v24_upgrade_and_legacy_passwords_are_preserved(legacy_passwords):
             )
             assert all(after[key] == value for key, value in before.items())
             assert "password_hash" in after and "password_locked_until" in after
-            assert connection.execute(text("SELECT version FROM schema_migrations")).scalar_one() == 29
+            assert connection.execute(text("SELECT version FROM schema_migrations")).scalar_one() == 30
             assert (
                 dict(
                     connection.execute(text("SELECT * FROM auth_session WHERE token_hash = 'upgrade-session'"))
@@ -357,7 +357,11 @@ def test_main_v24_upgrade_and_legacy_passwords_are_preserved(legacy_passwords):
                 donor["id"]: {**donor, "strain_id": strain_ids[donor["strain"].strip().lower()]}
                 for donor in legacy_donors
             }
-            for migration in ("000029_historical_lot_donor.down.sql", "000028_donor_strains.down.sql"):
+            for migration in (
+                "000030_egg_material_classes.down.sql",
+                "000029_historical_lot_donor.down.sql",
+                "000028_donor_strains.down.sql",
+            ):
                 _execute_script(connection, (config.migrations_dir / migration).read_text(encoding="utf-8"))
             assert {
                 row["id"]: dict(row)

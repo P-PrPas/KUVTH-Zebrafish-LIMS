@@ -174,6 +174,8 @@ def create_app(config: Config | None = None, store: Store | None = None, mailer:
             master_resources = {
                 "sites",
                 "operators",
+                "recipient-egg-breeds",
+                "egg-holding-media",
                 "donor-strains",
                 "donor-cell-lines",
                 "recipient-egg-lots",

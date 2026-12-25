@@ -8,6 +8,8 @@ type MasterResource =
   | "operators"
   | "donor-strains"
   | "donor-cell-lines"
+  | "recipient-egg-breeds"
+  | "egg-holding-media"
   | "recipient-egg-lots"
   | "csof-lots"
   | "experiment-groups"
@@ -49,18 +51,29 @@ const masterConfig: Record<
       { key: "sampleInfo", label: "Cryovial / sample detail" },
     ],
   },
+  "recipient-egg-breeds": {
+    label: "Recipient egg breeds",
+    fields: [{ key: "code", label: "Breed", required: true }],
+  },
+  "egg-holding-media": {
+    label: "Egg holding medium",
+    fields: [{ key: "code", label: "Medium name", required: true }],
+  },
   "recipient-egg-lots": {
     label: "Recipient egg lots",
     fields: [
-      { key: "breed", label: "Breed", required: true },
+      { key: "breedId", label: "Breed", required: true },
       { key: "lotDate", label: "Egg stripping date", type: "date" },
       { key: "donorFishCode", label: "Donor fish code" },
       { key: "label", label: "Label", required: true, placeholder: "[E1...] YYYY-MM-DD" },
     ],
   },
   "csof-lots": {
-    label: "Egg holding medium",
-    fields: [{ key: "lotCode", label: "Lot code", required: true, placeholder: "[medium name] YYYY-NN" }],
+    label: "Medium lots",
+    fields: [
+      { key: "mediumId", label: "Medium name", required: true },
+      { key: "lotCode", label: "Lot code", required: true, placeholder: "[medium name] YYYY-NN" },
+    ],
   },
   "treatment-groups": {
     label: "Treatment groups",
@@ -84,7 +97,9 @@ const thaiResource: Record<MasterResource, string> = {
   "donor-strains": "เซลล์ผู้ให้",
   "donor-cell-lines": "ชุดเซลล์ผู้ให้",
   "recipient-egg-lots": "ชุดไข่ผู้รับ",
-  "csof-lots": "อาหารเลี้ยงไข่ (Egg holding medium)",
+  "recipient-egg-breeds": "สายพันธุ์ไข่ผู้รับ",
+  "egg-holding-media": "อาหารเลี้ยงไข่ (Egg holding medium)",
+  "csof-lots": "ชุดอาหารเลี้ยงไข่",
   "treatment-groups": "แขนการทดลอง",
   "fish-boxes": "ตู้ปลา",
 };
@@ -96,7 +111,8 @@ const thaiField: Record<string, string> = {
   preservation: "การเก็บรักษา",
   batchCode: "รหัสชุด",
   sampleInfo: "รายละเอียดตัวอย่าง/หลอดแช่แข็ง",
-  breed: "สายพันธุ์",
+  breedId: "สายพันธุ์",
+  mediumId: "ชื่ออาหารเลี้ยงไข่",
   lotDate: "วันที่รีดไข่",
   donorFishCode: "รหัสปลาผู้ให้ไข่",
   label: "ชื่อเรียก",
@@ -375,13 +391,24 @@ export function Master({ t, writable = true }: { t: AppText; writable?: boolean 
   );
 }
 
-const categories = (Object.keys(masterConfig) as MasterResource[]).filter((key) => key !== "donor-cell-lines");
+const lotResources: Partial<Record<MasterResource, MasterResource>> = {
+  "recipient-egg-breeds": "recipient-egg-lots",
+  "egg-holding-media": "csof-lots",
+};
+const categories = (Object.keys(masterConfig) as MasterResource[]).filter(
+  (key) => key !== "donor-cell-lines" && !Object.values(lotResources).includes(key),
+);
+const isLotLink = (key: string) => key === "breedId" || key === "mediumId";
 
 export function MasterCatalog({ t = text.en, writable = true }: { t?: AppText; writable?: boolean } = {}) {
   const thai = t === text.th;
   const [resource, setResource] = useState<MasterResource>("operators");
   const [strain, setStrain] = useState<ApiItem | null>(null);
+  const [showLots, setShowLots] = useState(false);
+  const lotResource = lotResources[resource];
+  const current = strain ? "donor-cell-lines" : showLots && lotResource ? lotResource : resource;
   const selectResource = (next: MasterResource) => {
+    setShowLots(false);
     setStrain(null);
     setResource(next);
   };
@@ -421,6 +448,14 @@ export function MasterCatalog({ t = text.en, writable = true }: { t?: AppText; w
           ))}
         </nav>
         <div className="master-catalog__content">
+          {lotResource && (
+            <div className="task-section__head">
+              <h3>{thai ? thaiResource[current] : masterConfig[current].label}</h3>
+              <button className="button button--secondary" type="button" onClick={() => setShowLots(!showLots)}>
+                {showLots ? (thai ? "กลับไปยังประเภท" : "Back to classes") : thai ? "จัดการล็อต" : "Manage lots"}
+              </button>
+            </div>
+          )}
           {strain && (
             <div className="task-section__head">
               <h3>
@@ -432,8 +467,9 @@ export function MasterCatalog({ t = text.en, writable = true }: { t?: AppText; w
             </div>
           )}
           <MasterRecords
-            key={strain ? String(strain.id) : resource}
-            resource={strain ? "donor-cell-lines" : resource}
+            key={strain ? String(strain.id) : current}
+            resource={current}
+            lotParent={showLots ? resource : undefined}
             strain={strain}
             onSelectStrain={setStrain}
             t={t}
@@ -445,8 +481,17 @@ export function MasterCatalog({ t = text.en, writable = true }: { t?: AppText; w
   );
 }
 
+function supportsReactivation(resource: MasterResource) {
+  return (
+    resource === "donor-strains" ||
+    resource === "donor-cell-lines" ||
+    !!lotResources[resource] ||
+    Object.values(lotResources).includes(resource)
+  );
+}
+
 async function listMasterRecords(resource: MasterResource, strain: ApiItem | null): Promise<ApiItem[]> {
-  if (resource !== "donor-strains" && resource !== "donor-cell-lines") {
+  if (!supportsReactivation(resource)) {
     return (await get(`/${resource}`)).items ?? [];
   }
   const query = new URLSearchParams({ limit: "500", includeInactive: "true" });
@@ -463,12 +508,14 @@ async function listMasterRecords(resource: MasterResource, strain: ApiItem | nul
 
 function MasterRecords({
   resource,
+  lotParent,
   strain,
   onSelectStrain,
   t,
   writable,
 }: {
   resource: MasterResource;
+  lotParent?: MasterResource;
   strain: ApiItem | null;
   onSelectStrain: (strain: ApiItem) => void;
   t: AppText;
@@ -483,7 +530,7 @@ function MasterRecords({
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [sites, setSites] = useState<ApiItem[]>([]);
-  const [strains, setStrains] = useState<ApiItem[]>([]);
+  const [parents, setParents] = useState<ApiItem[]>([]);
   const config = masterConfig[resource];
   const editFields = strain ? [{ key: "strainId", label: "Strain", required: true }, ...config.fields] : config.fields;
   const load = useCallback(() => {
@@ -493,19 +540,19 @@ function MasterRecords({
     void Promise.all([
       listMasterRecords(resource, strain),
       resource === "fish-boxes" ? get("/sites") : null,
-      strain ? listMasterRecords("donor-strains", null) : [],
+      strain ? listMasterRecords("donor-strains", null) : lotParent ? listMasterRecords(lotParent, null) : [],
     ])
-      .then(([records, siteData, donorStrains]) => {
+      .then(([records, siteData, parentRecords]) => {
         setItems(records);
         setSites(siteData?.items ?? []);
-        setStrains(donorStrains);
+        setParents(parentRecords);
       })
       .catch((e: Error) => {
         setError(e.message);
         setLoadFailed(true);
       })
       .finally(() => setLoading(false));
-  }, [resource, strain]);
+  }, [resource, strain, lotParent]);
   useEffect(load, [load]);
   useEffect(() => {
     if (!loadFailed) return;
@@ -603,8 +650,8 @@ function MasterRecords({
     const options =
       field.key === "siteId"
         ? sites.map((site) => ({ value: String(site.id), label: String(site.code ?? site.name) }))
-        : field.key === "strainId"
-          ? strains
+        : field.key === "strainId" || isLotLink(field.key)
+          ? parents
               .filter((item) => item.active !== false || item.id === strain?.id)
               .map((item) => ({ value: String(item.id), label: String(item.code) }))
           : (field.options ?? []).map((option) => ({
@@ -624,7 +671,7 @@ function MasterRecords({
                         : "Cryopreserved"
                       : option,
             }));
-    return options.length ? (
+    return options.length || isLotLink(field.key) ? (
       <select required={field.required} value={value} onChange={(event) => onChange(event.target.value)}>
         <option value="">{thai ? "เลือก" : "Select"}</option>
         {options.map((option) => (
@@ -654,12 +701,24 @@ function MasterRecords({
             ? "รูปแบบตามบรีฟ: [ชื่อ medium] YYYY-NN"
             : "Requested format: [medium name] YYYY-NN"
           : null;
+    if (lotResources[resource])
+      return (
+        <span className="field-hint">
+          {thai
+            ? "ใส่เฉพาะชื่อ เก็บวันที่และรหัสชุดไว้ในรายละเอียดล็อต"
+            : "Enter just the name. Record dates and codes on the lot."}
+        </span>
+      );
     return hint ? <span className="field-hint">{hint}</span> : null;
   };
   const label = (field: { key: string; label: string }) =>
-    thai
-      ? (thaiField[resource === "donor-strains" || field.key === "strainId" ? "strain" : field.key] ?? field.label)
-      : field.label;
+    thai && lotResources[resource]
+      ? resource === "recipient-egg-breeds"
+        ? thaiField.breedId
+        : thaiField.mediumId
+      : thai
+        ? (thaiField[resource === "donor-strains" || field.key === "strainId" ? "strain" : field.key] ?? field.label)
+        : field.label;
   return (
     <>
       <details className="management-create">
@@ -733,9 +792,16 @@ function MasterRecords({
                       (thai ? "ชุดเซลล์ผู้ให้" : "Donor batch"),
                   )}
                 </strong>
-                {resource !== "donor-strains" && (
+                {resource !== "donor-strains" && !lotResources[resource] && (
                   <small>
-                    {config.fields.map((field) => `${label(field)}: ${String(item[field.key] ?? "—")}`).join(" · ")}
+                    {config.fields
+                      .map((field) => {
+                        const value = isLotLink(field.key)
+                          ? (parents.find((entry) => entry.id === item[field.key])?.code ?? item.breed)
+                          : item[field.key];
+                        return `${label(field)}: ${String(value ?? "—")}`;
+                      })
+                      .join(" · ")}
                   </small>
                 )}
               </span>
@@ -771,7 +837,7 @@ function MasterRecords({
                     {thai ? "เลิกใช้" : "Inactivate"}
                   </button>
                 )}
-                {item.active === false && (resource === "donor-strains" || resource === "donor-cell-lines") && (
+                {item.active === false && supportsReactivation(resource) && (
                   <button
                     className="inline-action"
                     type="button"

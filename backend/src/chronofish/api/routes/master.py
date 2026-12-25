@@ -19,11 +19,51 @@ MASTER = {
     "operators": {"required": ("name",), "unique": ("name",), "references": {"siteId": "sites"}},
     "donor-strains": {"required": ("code",), "unique": ("code",)},
     "donor-cell-lines": {},  # Validated separately for named and legacy batches.
+    "recipient-egg-breeds": {"required": ("code",), "unique": ("code",)},
+    "egg-holding-media": {"required": ("code",), "unique": ("code",)},
     "recipient-egg-lots": {"required": ("breed", "label"), "unique": ("label",)},
     "csof-lots": {"required": ("lotCode",), "unique": ("lotCode",)},
     "treatment-groups": {"required": ("code", "armType"), "unique": ("code",)},
     "fish-boxes": {"required": ("boxCode",), "unique": ("boxCode",), "references": {"siteId": "sites"}},
 }
+
+
+EGG_CLASSES = {
+    "recipient-egg-breeds": ("recipient-egg-lots", "breedId"),
+    "egg-holding-media": ("csof-lots", "mediumId"),
+}
+EGG_LOTS = {lot: (parent, field) for parent, (lot, field) in EGG_CLASSES.items()}
+
+
+def _validate_egg_class(state: State, resource: str, item: dict[str, Any], current_id: str) -> None:
+    code = item.get("code")
+    if not isinstance(code, str) or not code.strip() or len(code) > 100:
+        raise APIError(422, "validation_error", "Enter a class name of up to 100 characters")
+    if not current_id:
+        return
+    lots, field = EGG_CLASSES[resource]
+    for lot in state.entities[lots].values():
+        if lot.get(field) != current_id:
+            continue
+        if code != state.entities[resource][current_id]["code"]:
+            raise APIError(409, "conflict", "Cannot rename a class linked to lots")
+        if not item["active"] and lot.get("active", True):
+            raise APIError(409, "conflict", "Deactivate the linked lots first")
+
+
+def _link_egg_class(state: State, resource: str, item: dict[str, Any], changes: dict[str, Any]) -> None:
+    parent, field = EGG_LOTS[resource]
+    key = item.get(field)
+    # Older clients and unclassified historical lots have no catalog reference.
+    if key is None and field not in changes:
+        return
+    entry = state.entities[parent].get(str(key))
+    if not entry or (item.get("active", True) and not entry["active"]):
+        raise APIError(422, "validation_error", f"Choose an active {parent} entry")
+    if field == "breedId":
+        if "breed" in changes and str(changes["breed"]).casefold() != entry["code"].casefold():
+            raise APIError(422, "validation_error", "breed and breedId disagree")
+        item["breed"] = entry["code"]
 
 
 def _strain_code(code: Any) -> str:
@@ -99,8 +139,12 @@ def _validate_batch(state: State, item: dict[str, Any], current_id: str) -> None
 
 def _validate(state: State, resource: str, item: dict[str, Any], current_id: str = "") -> None:
     spec = MASTER[resource]
-    if resource in {"donor-strains", "donor-cell-lines"} and not isinstance(item.get("active", True), bool):
+    if resource in {"donor-strains", "donor-cell-lines", *EGG_CLASSES, *EGG_LOTS} and not isinstance(
+        item.get("active", True), bool
+    ):
         raise APIError(422, "validation_error", "active must be a boolean")
+    if resource in EGG_CLASSES:
+        _validate_egg_class(state, resource, item, current_id)
     if resource == "donor-strains":
         _validate_strain(state, item, current_id)
     if resource == "sites" and item.get("timeZone") is not None:
@@ -137,7 +181,12 @@ def _validate(state: State, resource: str, item: dict[str, Any], current_id: str
     for item_id, existing in state.entities[resource].items():
         if item_id == current_id:
             continue
-        if existing.get("active") is False and resource not in {"experiment-groups", "donor-strains"}:
+        if existing.get("active") is False and resource not in {
+            "experiment-groups",
+            "donor-strains",
+            *EGG_CLASSES,
+            *EGG_LOTS,
+        }:
             continue
         if all(
             str(existing.get(field, "")).strip().casefold() == str(item.get(field, "")).strip().casefold()
@@ -185,6 +234,8 @@ def build_master_router(store: Store) -> APIRouter:
                         raise APIError(409, "conflict", "This ID is already registered")
                     if current_resource == "donor-cell-lines":
                         _link_strain(state, request, item, body)
+                    elif current_resource in EGG_LOTS:
+                        _link_egg_class(state, current_resource, item, body)
                     _validate(state, current_resource, item)
                     state.entities[current_resource][item_id] = item
                     audit(state, request.state.write_context, "INSERT", current_resource, item_id, None, item)
@@ -208,9 +259,13 @@ def build_master_router(store: Store) -> APIRouter:
                     }
                     if current_resource == "donor-cell-lines":
                         _link_strain(state, request, updated, body)
+                    elif current_resource in EGG_LOTS:
+                        _link_egg_class(state, current_resource, updated, body)
                     if body.get("active") is False:
                         updated["deletedAt"] = iso_now()
                     elif body.get("active") is True and current_resource in {
+                        *EGG_CLASSES,
+                        *EGG_LOTS,
                         "experiment-groups",
                         "donor-strains",
                         "donor-cell-lines",

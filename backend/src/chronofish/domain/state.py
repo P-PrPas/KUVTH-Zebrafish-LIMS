@@ -14,6 +14,8 @@ TIMING_PROFILE_ID = "01900000-0000-7000-8000-000000000002"
 RESOURCES = (
     "sites",
     "operators",
+    "recipient-egg-breeds",
+    "egg-holding-media",
     "donor-strains",
     "donor-cell-lines",
     "recipient-egg-lots",
