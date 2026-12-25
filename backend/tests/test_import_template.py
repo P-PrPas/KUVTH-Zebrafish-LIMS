@@ -30,6 +30,8 @@ def test_schema_template_is_parsed_by_header_instead_of_legacy_cell_position():
 def seeded():
     state = State.seeded()
     state.entities["sites"]["site"] = {"id": "site", "code": "KU", "timeZone": "Asia/Bangkok"}
+    state.entities["donor-strains"]["strain"] = {"id": "strain", "code": "AB", "active": True}
+    state.entities["donor-strains"]["unused"] = {"id": "unused", "code": "UNUSED", "active": True}
     state.entities["donor-cell-lines"]["donor"] = {
         "id": "donor",
         "strain": "AB",
@@ -145,6 +147,7 @@ def test_download_is_blank_with_contract_headers_and_current_reference_values():
         assert book[name].max_row == 1
         assert book[name].freeze_panes == "A2"
     assert any("AB1" in row for row in book["Reference"].values)
+    assert any(row[:2] == ("donor-strains", "UNUSED") for row in book["Reference"].values)
 
 
 def test_unknown_duplicate_headers_and_formulas_block_template_drafts():
@@ -154,3 +157,53 @@ def test_unknown_duplicate_headers_and_formulas_block_template_drafts():
     assert parsed.records[0].source["mystery"] == "data"
     parsed = _parse_matrix("clone_fish", [["fish_code"], ["cached"]], {"A2"})
     assert any(issue.code == "template_formula" and issue.severity == "blocking" for issue in parsed.issues)
+
+
+@pytest.mark.parametrize("batch_code", [" ab1 ", ""])
+def test_existing_donor_batch_can_be_reused_by_code_or_legacy_fields(batch_code):
+    state = seeded()
+    source = records()
+    lot = source[0]["values"]
+    lot["donor_batch_code"] = batch_code
+    if batch_code:
+        for field in ("donor_strain", "donor_preparation", "donor_derivation"):
+            del lot[field]
+    else:
+        state.entities["donor-cell-lines"]["donor"]["batchCode"] = None
+    apply_template(state, source, request(), "job")
+    assert list(state.entities["donor-cell-lines"]) == ["donor"]
+    assert next(iter(state.entities["injection-lots"].values()))["donorCellLineId"] == "donor"
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("metadata_conflict", "donor_derivation: disagrees with donor_batch_code"),
+        ("ambiguous", "matches multiple active donor batches"),
+        ("inactive", "reserved by an inactive donor batch"),
+        ("unknown_strain", "must match exactly one active donor-strains entry"),
+        ("inactive_strain", "must match exactly one active donor-strains entry"),
+        ("long_batch_code", "donor_batch_code: maximum 100 characters"),
+    ],
+)
+def test_donor_batch_conflicts_are_explained_with_source_row(case, message):
+    state = seeded()
+    source = records()
+    lot = source[0]["values"]
+    donor = state.entities["donor-cell-lines"]["donor"]
+    if case == "metadata_conflict":
+        lot["donor_derivation"] = "CRYOPRESERVED"
+    elif case == "ambiguous":
+        state.entities["donor-cell-lines"]["other"] = {**donor, "id": "other", "strain": "OTHER"}
+    elif case == "inactive":
+        donor["active"] = False
+    elif case == "unknown_strain":
+        lot.update(donor_batch_code="NEW", donor_strain="unregistered")
+    elif case == "inactive_strain":
+        lot["donor_batch_code"] = "NEW"
+        state.entities["donor-strains"]["strain"]["active"] = False
+    else:
+        lot["donor_batch_code"] = "X" * 101
+    with pytest.raises(APIError, match=message) as error:
+        apply_template(state, source, request(), "job")
+    assert source[0]["sheet_name"] + " row 2" in error.value.message

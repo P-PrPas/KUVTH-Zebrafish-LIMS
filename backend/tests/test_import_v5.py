@@ -8,6 +8,7 @@ from test_import_template import request, seeded
 from chronofish.runtime.errors import APIError
 from chronofish.services.import_sources import parse_xlsx
 from chronofish.services.import_v5 import EMBRYOS, EXPERIMENT, FISH, SPECIMENS, apply_v5, download_bytes
+from chronofish.store.imports.revert import fingerprint
 
 
 def workbook(kind):
@@ -138,6 +139,20 @@ def registry():
         s.cell(row, 2, code)
         s.cell(row, 3, kind)
     return book
+
+
+def test_registry_creates_and_reuses_one_named_donor_batch():
+    state = seeded()
+    book = registry()
+    book[FISH]["H9"] = "New donor batch"
+    book[FISH]["H13"] = " new donor batch "
+    for column in ("E", "F", "G"):
+        book[FISH][f"{column}13"] = None
+    apply_v5(state, records(parse(book, [FISH, SPECIMENS])), request(), "job")
+    donors = [d for d in state.entities["donor-cell-lines"].values() if d["batchCode"] == "New donor batch"]
+    assert len(donors) == 1
+    assert donors[0]["strainId"] == "strain"
+    assert {f["donorCellLineId"] for f in state.entities["fish"].values()} == {donors[0]["id"]}
 
 
 def test_registry_terminal_state_actual_observation_dates_health_and_shared_specimens():
@@ -397,3 +412,10 @@ def test_reserved_code_words_are_allowed_inside_a_real_code(source_forms, value)
     state = seeded()
     apply_v5(state, source, request(), "job")
     assert any(f["fishCode"] == value for f in state.entities["fish"].values())
+
+
+def test_historical_lot_manifest_remains_valid_for_pre_migration_rows():
+    original = {"id": "lot", "lot_no": 1}
+    expected = fingerprint("historical_lot", original)
+    assert fingerprint("historical_lot", {**original, "donor_cell_line_id": None}) == expected
+    assert fingerprint("historical_lot", {**original, "donor_cell_line_id": "donor"}) != expected

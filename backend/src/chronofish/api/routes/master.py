@@ -17,10 +17,8 @@ MASTER = {
     "experiment-groups": {"required": ("code", "name"), "unique": ("code",)},
     "sites": {"required": ("code", "name"), "unique": ("code",)},
     "operators": {"required": ("name",), "unique": ("name",), "references": {"siteId": "sites"}},
-    "donor-cell-lines": {
-        "required": ("strain", "preparation", "preservation"),
-        "unique": ("strain", "preparation", "batchCode"),
-    },
+    "donor-strains": {"required": ("code",), "unique": ("code",)},
+    "donor-cell-lines": {},  # Validated separately for named and legacy batches.
     "recipient-egg-lots": {"required": ("breed", "label"), "unique": ("label",)},
     "csof-lots": {"required": ("lotCode",), "unique": ("lotCode",)},
     "treatment-groups": {"required": ("code", "armType"), "unique": ("code",)},
@@ -28,8 +26,83 @@ MASTER = {
 }
 
 
+def _strain_code(code: Any) -> str:
+    if not isinstance(code, str) or not code.strip() or len(code) > 50:
+        raise APIError(422, "validation_error", "Strain code must be between 1 and 50 characters")
+    return code.strip()
+
+
+def _link_strain(state: State, request: Request, batch: dict[str, Any], changes: dict[str, Any]) -> None:
+    strains = state.entities["donor-strains"]
+    # Look at the submitted fields first: a PATCH can change either side of the legacy code/ID pair.
+    if "strainId" in changes or ("strain" not in changes and batch.get("strainId")):
+        strain = strains.get(str(batch.get("strainId")))
+        if not strain:
+            raise APIError(422, "validation_error", "Choose an existing donor strain")
+        if "strain" in changes and _strain_code(changes["strain"]).casefold() != strain["code"].casefold():
+            raise APIError(422, "validation_error", "strain and strainId disagree")
+    else:
+        # Older clients create a batch and its strain together. Both writes share one transaction and audit.
+        code = _strain_code(batch.get("strain"))
+        strain = next((row for row in strains.values() if row["code"].casefold() == code.casefold()), None)
+        if strain is None:
+            now = iso_now()
+            strain = {"id": uuid7(), "code": code, "active": True, "createdAt": now, "updatedAt": now}
+            strains[strain["id"]] = strain
+            audit(state, request.state.write_context, "INSERT", "donor-strains", strain["id"], None, strain)
+    if not strain["active"] and batch.get("active", True):
+        raise APIError(422, "validation_error", "The donor strain is inactive")
+    batch.update(strainId=strain["id"], strain=strain["code"])
+
+
+def _validate_strain(state: State, item: dict[str, Any], current_id: str) -> None:
+    code = _strain_code(item.get("code"))
+    if not current_id:
+        return
+    current = state.entities["donor-strains"][current_id]
+    for batch in state.entities["donor-cell-lines"].values():
+        if batch.get("strainId") != current_id:
+            continue
+        if code != current["code"]:
+            raise APIError(409, "conflict", "Cannot rename a strain linked to donor batches")
+        if not item["active"] and batch.get("active", True):
+            raise APIError(409, "conflict", "Deactivate active donor batches before deactivating their strain")
+
+
+def _validate_batch(state: State, item: dict[str, Any], current_id: str) -> None:
+    batches = state.entities["donor-cell-lines"]
+    old = batches.get(current_id, {})
+    if item.get("preparation") not in ("DISSOCIATED", "CHUNKS", "UNKNOWN"):
+        raise APIError(422, "validation_error", "preparation must be DISSOCIATED, CHUNKS, or UNKNOWN")
+    # Pre-000011 rows may have lost their preservation value. Allow unrelated edits.
+    missing = old and old.get("preservation") is None and item.get("preservation") is None
+    if not missing and item.get("preservation") not in ("FRESH", "CRYOPRESERVED", "UNKNOWN"):
+        raise APIError(422, "validation_error", "preservation must be FRESH, CRYOPRESERVED, or UNKNOWN")
+    for field, limit in (("sampleInfo", 1000), ("batchCode", 100)):
+        value = item.get(field)
+        if value is not None and (not isinstance(value, str) or len(value) > limit):
+            raise APIError(422, "validation_error", f"{field} is invalid (maximum {limit} characters)")
+
+    def code(batch: dict[str, Any]) -> str:
+        return (batch.get("batchCode") or "").strip().casefold()
+
+    # Older sites may have reused a code. Permit edits, but never introduce a new ambiguous mapping.
+    named = code(item)
+    changed = named != code(old) or (old.get("active") is False and item["active"])
+    for batch_id, other in batches.items():
+        if batch_id == current_id or code(other) != named:
+            continue
+        same_group = other.get("strainId") == item["strainId"] and other["preparation"] == item["preparation"]
+        if same_group or (named and changed):
+            raise APIError(409, "conflict", "This donor batch is already registered")
+
+
 def _validate(state: State, resource: str, item: dict[str, Any], current_id: str = "") -> None:
     spec = MASTER[resource]
+    if resource in {"donor-strains", "donor-cell-lines"} and not isinstance(item.get("active", True), bool):
+        raise APIError(422, "validation_error", "active must be a boolean")
+    if resource == "donor-strains":
+        _validate_strain(state, item, current_id)
     if resource == "sites" and item.get("timeZone") is not None:
         zone = item["timeZone"]
         if not isinstance(zone, str) or len(zone) > 64 or not zone.strip():
@@ -45,25 +118,12 @@ def _validate(state: State, resource: str, item: dict[str, Any], current_id: str
                 continue
             if not isinstance(value, str) or len(value) > limit or (field != "description" and not value.strip()):
                 raise APIError(422, "validation_error", f"{field} is invalid (maximum {limit} characters)")
-    # Keep unrelated patches possible for pre-000011 rows; their lost value cannot be inferred safely.
-    legacy_missing_preservation = (
-        resource == "donor-cell-lines"
-        and bool(current_id)
-        and state.entities[resource].get(current_id, {}).get("preservation") is None
-        and item.get("preservation") is None
-    )
+    if resource == "donor-cell-lines":
+        _validate_batch(state, item, current_id)
+        return
     missing = next((field for field in spec["required"] if not str(item.get(field, "")).strip()), None)
-    if missing and not (legacy_missing_preservation and missing == "preservation"):
+    if missing:
         raise APIError(422, "validation_error", f"ต้องระบุ {missing}")
-    if resource == "donor-cell-lines" and item.get("preparation") not in {"DISSOCIATED", "CHUNKS", "UNKNOWN"}:
-        raise APIError(422, "validation_error", "preparation must be DISSOCIATED, CHUNKS, or UNKNOWN")
-    if resource == "donor-cell-lines" and item.get("preservation") not in {"FRESH", "CRYOPRESERVED", "UNKNOWN"}:
-        if not legacy_missing_preservation:
-            raise APIError(422, "validation_error", "preservation must be FRESH, CRYOPRESERVED, or UNKNOWN")
-    if resource == "donor-cell-lines" and any(
-        len(str(item.get(field) or "")) > limit for field, limit in (("sampleInfo", 1000), ("batchCode", 100))
-    ):
-        raise APIError(422, "validation_error", "sampleInfo หรือ batchCode ยาวเกินกำหนด")
     if resource == "recipient-egg-lots" and len(str(item.get("donorFishCode") or "")) > 150:
         raise APIError(422, "validation_error", "donorFishCode ยาวเกินกำหนด")
     if resource == "treatment-groups" and item.get("armType") not in {"SCNT", "NATURAL_BREEDING", "IVF"}:
@@ -75,7 +135,9 @@ def _validate(state: State, resource: str, item: dict[str, Any], current_id: str
                 raise APIError(422, "validation_error", f"{field} references an inactive or missing {referenced}")
     unique = spec["unique"]
     for item_id, existing in state.entities[resource].items():
-        if item_id == current_id or (existing.get("active") is False and resource != "experiment-groups"):
+        if item_id == current_id:
+            continue
+        if existing.get("active") is False and resource not in {"experiment-groups", "donor-strains"}:
             continue
         if all(
             str(existing.get(field, "")).strip().casefold() == str(item.get(field, "")).strip().casefold()
@@ -117,9 +179,13 @@ def build_master_router(store: Store) -> APIRouter:
                 body = normalize(body)
 
                 def operation(state: State):
-                    _validate(state, current_resource, body)
                     now, item_id = iso_now(), str(body.get("id") or uuid7())
                     item = {**body, "id": item_id, "active": True, "createdAt": now, "updatedAt": now}
+                    if item_id in state.entities[current_resource]:
+                        raise APIError(409, "conflict", "This ID is already registered")
+                    if current_resource == "donor-cell-lines":
+                        _link_strain(state, request, item, body)
+                    _validate(state, current_resource, item)
                     state.entities[current_resource][item_id] = item
                     audit(state, request.state.write_context, "INSERT", current_resource, item_id, None, item)
                     return 201, item
@@ -140,9 +206,15 @@ def build_master_router(store: Store) -> APIRouter:
                         **{key: value for key, value in body.items() if key != "id"},
                         "updatedAt": iso_now(),
                     }
+                    if current_resource == "donor-cell-lines":
+                        _link_strain(state, request, updated, body)
                     if body.get("active") is False:
                         updated["deletedAt"] = iso_now()
-                    elif current_resource == "experiment-groups" and body.get("active") is True:
+                    elif body.get("active") is True and current_resource in {
+                        "experiment-groups",
+                        "donor-strains",
+                        "donor-cell-lines",
+                    }:
                         updated["deletedAt"] = None
                     _validate(state, current_resource, updated, item_id)
                     state.entities[current_resource][item_id] = updated

@@ -2,6 +2,7 @@ import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } fro
 import { type ApiItem, get, request } from "../api/client";
 import { type AuthUser, cachedUser } from "../auth";
 import { Empty, ErrorMessage, Icon } from "../components";
+import { donorBatchLabel } from "../donor-batch";
 import { notify } from "../notifications";
 import { dateTimeLocalToRFC3339, formatBangkokDateTime, rfc3339ToDateTimeLocal } from "../time";
 import type { Language } from "../types";
@@ -304,15 +305,11 @@ export function CorrectionRequestButton({
                   .filter((option) => table !== "auth_user" || (option.active !== false && !option.deletedAt))
                   .map((option) => (
                     <option key={String(option.id)} value={String(option.id)}>
-                      {String(
-                        option.name ??
-                          option.code ??
-                          option.label ??
-                          option.boxCode ??
-                          option.lotCode ??
-                          option.strain ??
-                          option.id,
-                      )}
+                      {field.resource === "donor-cell-lines"
+                        ? donorBatchLabel(option)
+                        : String(
+                            option.name ?? option.code ?? option.label ?? option.boxCode ?? option.lotCode ?? option.id,
+                          )}
                     </option>
                   ))}
               </select>

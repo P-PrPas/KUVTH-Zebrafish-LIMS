@@ -34,6 +34,7 @@ ID_CHUNK = 1000
 RESOURCE_TABLE = {
     "sites": "site",
     "operators": "operator",
+    "donor-strains": "donor_strain",
     "donor-cell-lines": "donor_cell_line",
     "recipient-egg-lots": "recipient_egg_lot",
     "csof-lots": "csof_lot",
@@ -58,8 +59,9 @@ def _columns(value: str) -> frozenset[str]:
 TABLE_COLUMNS = {
     "site": "id code name time_zone active created_at updated_at deleted_at",
     "operator": "id site_id name active created_at updated_at deleted_at",
+    "donor_strain": "id code active created_at updated_at deleted_at",
     "donor_cell_line": (
-        "id strain preparation batch_code preservation sample_info active created_at updated_at deleted_at"
+        "id strain_id strain preparation batch_code preservation sample_info active created_at updated_at deleted_at"
     ),
     "recipient_egg_lot": "id breed lot_date donor_fish_code label active created_at updated_at deleted_at",
     "csof_lot": "id lot_code active created_at updated_at deleted_at",

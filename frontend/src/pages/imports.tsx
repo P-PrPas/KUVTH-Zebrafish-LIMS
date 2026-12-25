@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { request } from "../api/client";
+import { donorBatchLabel } from "../donor-batch";
 import {
   createImportWorkflow,
   type DeferredField,
@@ -1165,7 +1166,12 @@ export function Imports({ language }: { language: Language }) {
                       {Object.entries(donorMappings).map(([source, id]) => (
                         <div key={source}>
                           <dt>Donor · {source}</dt>
-                          <dd>{donorOptions.find((donor) => donor.id === id)?.strain ?? id}</dd>
+                          <dd>
+                            {donorBatchLabel(
+                              donorOptions.find((donor) => donor.id === id),
+                              id,
+                            )}
+                          </dd>
                         </div>
                       ))}
                     </dl>
@@ -1217,8 +1223,7 @@ export function Imports({ language }: { language: Language }) {
                           <option value="">{th ? "เลือก donor cell" : "Select donor cell"}</option>
                           {donorOptions.map((donor) => (
                             <option key={donor.id} value={donor.id}>
-                              {donor.strain} · {donor.preparation}
-                              {donor.batchCode ? ` · ${donor.batchCode}` : ""}
+                              {donorBatchLabel(donor)}
                             </option>
                           ))}
                         </select>
@@ -1349,8 +1354,7 @@ export function Imports({ language }: { language: Language }) {
                           <option value="">{th ? "เลือก donor cell" : "Select donor cell"}</option>
                           {donorOptions.map((donor) => (
                             <option key={donor.id} value={donor.id}>
-                              {donor.strain} · {donor.preparation}
-                              {donor.batchCode ? ` · ${donor.batchCode}` : ""}
+                              {donorBatchLabel(donor)}
                             </option>
                           ))}
                         </select>

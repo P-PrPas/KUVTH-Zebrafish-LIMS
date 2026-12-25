@@ -6,6 +6,7 @@ import { type AppText, text } from "../types";
 
 type MasterResource =
   | "operators"
+  | "donor-strains"
   | "donor-cell-lines"
   | "recipient-egg-lots"
   | "csof-lots"
@@ -35,10 +36,13 @@ const masterConfig: Record<
     ],
   },
   operators: { label: "Operators", fields: [{ key: "name", label: "Name", required: true }] },
+  "donor-strains": {
+    label: "Donor strain",
+    fields: [{ key: "code", label: "Strain", required: true }],
+  },
   "donor-cell-lines": {
-    label: "Donor cells",
+    label: "Donor batch",
     fields: [
-      { key: "strain", label: "Strain", required: true },
       { key: "preparation", label: "Types of Specimen", options: ["DISSOCIATED", "CHUNKS", "UNKNOWN"], required: true },
       { key: "preservation", label: "Preservation", options: ["FRESH", "CRYOPRESERVED", "UNKNOWN"], required: true },
       { key: "batchCode", label: "Batch code" },
@@ -77,7 +81,8 @@ const masterConfig: Record<
 const thaiResource: Record<MasterResource, string> = {
   "experiment-groups": "โครงการวิจัย",
   operators: "ผู้ปฏิบัติงาน",
-  "donor-cell-lines": "เซลล์ผู้ให้",
+  "donor-strains": "เซลล์ผู้ให้",
+  "donor-cell-lines": "ชุดเซลล์ผู้ให้",
   "recipient-egg-lots": "ชุดไข่ผู้รับ",
   "csof-lots": "อาหารเลี้ยงไข่ (Egg holding medium)",
   "treatment-groups": "แขนการทดลอง",
@@ -102,7 +107,7 @@ const thaiField: Record<string, string> = {
   siteId: "สถานที่",
 };
 
-export function Master({ t }: { t: AppText }) {
+export function Master({ t, writable = true }: { t: AppText; writable?: boolean }) {
   const thai = t === text.th;
   const [sites, setSites] = useState<ApiItem[]>([]);
   const [code, setCode] = useState("");
@@ -155,6 +160,7 @@ export function Master({ t }: { t: AppText }) {
   }, [load]);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (!writable) return;
     const draft = { code, name, timeZone };
     setMessage("");
     setError("");
@@ -176,7 +182,7 @@ export function Master({ t }: { t: AppText }) {
   };
   const editSite = async (event: FormEvent) => {
     event.preventDefault();
-    if (!editing) return;
+    if (!writable || !editing) return;
     const previous = sites;
     setMessage("");
     setError("");
@@ -202,6 +208,7 @@ export function Master({ t }: { t: AppText }) {
     }
   };
   const inactivate = async (site: ApiItem) => {
+    if (!writable) return;
     if (!window.confirm(thai ? `เลิกใช้ ${String(site.code)} หรือไม่?` : `Inactivate ${String(site.code)}?`)) return;
     const previous = sites;
     setMessage("");
@@ -268,7 +275,7 @@ export function Master({ t }: { t: AppText }) {
                 <option value="America/Detroit" />
               </datalist>
               <RecordingOperator />
-              <button className="button button--primary" type="submit">
+              <button className="button button--primary" type="submit" disabled={!writable}>
                 {t.save}
               </button>
             </form>
@@ -301,7 +308,9 @@ export function Master({ t }: { t: AppText }) {
                 />
               </label>
               <RecordingOperator />
-              <button className="button button--primary">{thai ? "บันทึกการแก้ไข" : "Save changes"}</button>
+              <button className="button button--primary" disabled={!writable}>
+                {thai ? "บันทึกการแก้ไข" : "Save changes"}
+              </button>
               <button className="button button--secondary" type="button" onClick={() => setEditing(null)}>
                 {thai ? "ยกเลิก" : "Cancel"}
               </button>
@@ -336,13 +345,19 @@ export function Master({ t }: { t: AppText }) {
                     <span className="pill">
                       {site.active === false ? (thai ? "เลิกใช้แล้ว" : "inactive") : thai ? "กำลังใช้งาน" : "active"}
                     </span>
-                    <button className="inline-action" type="button" onClick={() => setEditing(site)}>
+                    <button
+                      className="inline-action"
+                      type="button"
+                      disabled={!writable}
+                      onClick={() => setEditing(site)}
+                    >
                       {thai ? "แก้ไข" : "Edit"}
                     </button>
                     {site.active !== false && (
                       <button
                         className="inline-action inline-action--danger"
                         type="button"
+                        disabled={!writable}
                         onClick={() => void inactivate(site)}
                       >
                         {thai ? "เลิกใช้" : "Inactivate"}
@@ -354,15 +369,112 @@ export function Master({ t }: { t: AppText }) {
             </div>
           )}
         </section>
-        <MasterCatalog t={t} />
+        <MasterCatalog t={t} writable={writable} />
       </div>
     </section>
   );
 }
 
-export function MasterCatalog({ t = text.en }: { t?: AppText } = {}) {
+const categories = (Object.keys(masterConfig) as MasterResource[]).filter((key) => key !== "donor-cell-lines");
+
+export function MasterCatalog({ t = text.en, writable = true }: { t?: AppText; writable?: boolean } = {}) {
   const thai = t === text.th;
   const [resource, setResource] = useState<MasterResource>("operators");
+  const [strain, setStrain] = useState<ApiItem | null>(null);
+  const selectResource = (next: MasterResource) => {
+    setStrain(null);
+    setResource(next);
+  };
+  return (
+    <section className="master-catalog task-surface">
+      <div>
+        <p className="eyebrow">{thai ? "รายการที่ใช้ซ้ำ" : "REUSABLE REFERENCE LISTS"}</p>
+        <h2>{thai ? "บุคลากร วัสดุ และโครงการวิจัย" : "People, materials and experiment groups"}</h2>
+        <p className="task-intro">
+          {thai
+            ? "เลือกประเภทข้อมูลหนึ่งรายการเพื่อเพิ่ม แก้ไข หรือเลิกใช้ โดยประวัติเดิมจะไม่ถูกลบ"
+            : "Choose one data type to add, edit or retire without deleting historical records."}
+        </p>
+      </div>
+      <div className="master-catalog__layout">
+        <label className="master-category-select">
+          {thai ? "ประเภทข้อมูล" : "Data type"}
+          <select value={resource} onChange={(event) => selectResource(event.target.value as MasterResource)}>
+            {categories.map((key) => (
+              <option key={key} value={key}>
+                {thai ? thaiResource[key] : key === "donor-strains" ? "Donor cells" : masterConfig[key].label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <nav className="admin-toolbar" aria-label={thai ? "ประเภทข้อมูล" : "Data type"}>
+          {categories.map((key) => (
+            <button
+              type="button"
+              key={key}
+              aria-pressed={resource === key}
+              className={resource === key ? "tab tab--active" : "tab"}
+              onClick={() => selectResource(key)}
+            >
+              {thai ? thaiResource[key] : key === "donor-strains" ? "Donor cells" : masterConfig[key].label}
+            </button>
+          ))}
+        </nav>
+        <div className="master-catalog__content">
+          {strain && (
+            <div className="task-section__head">
+              <h3>
+                {thai ? "ชุดเซลล์ผู้ให้" : "Donor batches"} · {String(strain.code)}
+              </h3>
+              <button className="button button--secondary" type="button" onClick={() => setStrain(null)}>
+                {thai ? "กลับไปยังสายพันธุ์" : "Back to strains"}
+              </button>
+            </div>
+          )}
+          <MasterRecords
+            key={strain ? String(strain.id) : resource}
+            resource={strain ? "donor-cell-lines" : resource}
+            strain={strain}
+            onSelectStrain={setStrain}
+            t={t}
+            writable={writable}
+          />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+async function listMasterRecords(resource: MasterResource, strain: ApiItem | null): Promise<ApiItem[]> {
+  if (resource !== "donor-strains" && resource !== "donor-cell-lines") {
+    return (await get(`/${resource}`)).items ?? [];
+  }
+  const query = new URLSearchParams({ limit: "500", includeInactive: "true" });
+  const items: ApiItem[] = [];
+  let cursor: string | undefined;
+  do {
+    if (cursor) query.set("cursor", cursor);
+    const data = await get(`/${resource}?${query}`);
+    items.push(...(data.items ?? []));
+    cursor = data.nextCursor ? String(data.nextCursor) : undefined;
+  } while (cursor);
+  return strain ? items.filter((item) => item.strainId === strain.id) : items;
+}
+
+function MasterRecords({
+  resource,
+  strain,
+  onSelectStrain,
+  t,
+  writable,
+}: {
+  resource: MasterResource;
+  strain: ApiItem | null;
+  onSelectStrain: (strain: ApiItem) => void;
+  t: AppText;
+  writable: boolean;
+}) {
+  const thai = t === text.th;
   const [items, setItems] = useState<ApiItem[]>([]);
   const [form, setForm] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<ApiItem | null>(null);
@@ -371,28 +483,30 @@ export function MasterCatalog({ t = text.en }: { t?: AppText } = {}) {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [sites, setSites] = useState<ApiItem[]>([]);
+  const [strains, setStrains] = useState<ApiItem[]>([]);
   const config = masterConfig[resource];
+  const editFields = strain ? [{ key: "strainId", label: "Strain", required: true }, ...config.fields] : config.fields;
   const load = useCallback(() => {
     setLoading(true);
     setError("");
     setLoadFailed(false);
-    void Promise.all([get(`/${resource}`), get("/sites")])
-      .then(([data, siteData]) => {
-        setItems(data.items ?? []);
-        setSites(siteData.items ?? []);
+    void Promise.all([
+      listMasterRecords(resource, strain),
+      resource === "fish-boxes" ? get("/sites") : null,
+      strain ? listMasterRecords("donor-strains", null) : [],
+    ])
+      .then(([records, siteData, donorStrains]) => {
+        setItems(records);
+        setSites(siteData?.items ?? []);
+        setStrains(donorStrains);
       })
       .catch((e: Error) => {
         setError(e.message);
         setLoadFailed(true);
       })
       .finally(() => setLoading(false));
-  }, [resource]);
-  useEffect(() => {
-    setForm({});
-    setEditing(null);
-    setMessage("");
-    load();
-  }, [load]);
+  }, [resource, strain]);
+  useEffect(load, [load]);
   useEffect(() => {
     if (!loadFailed) return;
     window.addEventListener("online", load);
@@ -423,10 +537,12 @@ export function MasterCatalog({ t = text.en }: { t?: AppText } = {}) {
   }, [load, resource]);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (!writable || strain?.active === false) return;
     setMessage("");
     setError("");
     try {
-      const result = await putQueue(`/${resource}`, { ...form });
+      const payload = strain ? { ...form, strainId: String(strain.id) } : form;
+      const result = await putQueue(`/${resource}`, payload);
       setForm({});
       if (result.queued) {
         setItems((current) => [{ ...form, id: `queued-${Date.now()}`, queued: true }, ...current]);
@@ -441,7 +557,7 @@ export function MasterCatalog({ t = text.en }: { t?: AppText } = {}) {
   };
   const saveEdit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!editing) return;
+    if (!writable || !editing) return;
     const previous = items;
     setMessage("");
     setError("");
@@ -449,8 +565,10 @@ export function MasterCatalog({ t = text.en }: { t?: AppText } = {}) {
       current.map((item) => (item.id === editing.id ? { ...item, ...editing, queued: true } : item)),
     );
     try {
-      const payload = Object.fromEntries(config.fields.map((field) => [field.key, editing[field.key] ?? null]));
+      const payload = Object.fromEntries(editFields.map((field) => [field.key, editing[field.key] ?? null]));
+      if (strain && payload.strainId === strain.id) delete payload.strainId;
       await putQueue(`/${resource}/${editing.id}`, payload, "application/json", "PATCH");
+      if (strain && payload.strainId) setItems((current) => current.filter((item) => item.id !== editing.id));
       setEditing(null);
       setMessage("Record updated");
     } catch (e) {
@@ -458,19 +576,20 @@ export function MasterCatalog({ t = text.en }: { t?: AppText } = {}) {
       setError((e as Error).message);
     }
   };
-  const inactivate = async (item: ApiItem) => {
-    if (!window.confirm(thai ? "เลิกใช้รายการนี้หรือไม่?" : "Inactivate this record?")) return;
+  const setActive = async (item: ApiItem, active: boolean) => {
+    if (!writable || (active && strain?.active === false)) return;
+    if (!active && !window.confirm(thai ? "เลิกใช้รายการนี้หรือไม่?" : "Inactivate this record?")) return;
     const previous = items;
     setMessage("");
     setError("");
     setItems((current) =>
-      current.map((candidate) =>
-        candidate.id === item.id ? { ...candidate, active: false, queued: true } : candidate,
-      ),
+      current.map((candidate) => (candidate.id === item.id ? { ...candidate, active, queued: true } : candidate)),
     );
     try {
-      await putQueue(`/${resource}/${item.id}`, { active: false }, "application/json", "PATCH");
-      setMessage(thai ? "เลิกใช้รายการแล้ว" : "Record inactivated");
+      await putQueue(`/${resource}/${item.id}`, { active }, "application/json", "PATCH");
+      setMessage(
+        active ? (thai ? "เปิดใช้รายการอีกครั้งแล้ว" : "Record reactivated") : thai ? "เลิกใช้รายการแล้ว" : "Record inactivated",
+      );
     } catch (e) {
       setItems(previous);
       setError((e as Error).message);
@@ -484,23 +603,27 @@ export function MasterCatalog({ t = text.en }: { t?: AppText } = {}) {
     const options =
       field.key === "siteId"
         ? sites.map((site) => ({ value: String(site.id), label: String(site.code ?? site.name) }))
-        : (field.options ?? []).map((option) => ({
-            value: option,
-            label:
-              option === "NATURAL_BREEDING"
-                ? thai
-                  ? "ผสมพันธุ์ตามธรรมชาติ"
-                  : "Natural breeding"
-                : option === "FRESH"
+        : field.key === "strainId"
+          ? strains
+              .filter((item) => item.active !== false || item.id === strain?.id)
+              .map((item) => ({ value: String(item.id), label: String(item.code) }))
+          : (field.options ?? []).map((option) => ({
+              value: option,
+              label:
+                option === "NATURAL_BREEDING"
                   ? thai
-                    ? "สด"
-                    : "Fresh"
-                  : option === "CRYOPRESERVED"
+                    ? "ผสมพันธุ์ตามธรรมชาติ"
+                    : "Natural breeding"
+                  : option === "FRESH"
                     ? thai
-                      ? "แช่แข็งเก็บรักษา"
-                      : "Cryopreserved"
-                    : option,
-          }));
+                      ? "สด"
+                      : "Fresh"
+                    : option === "CRYOPRESERVED"
+                      ? thai
+                        ? "แช่แข็งเก็บรักษา"
+                        : "Cryopreserved"
+                      : option,
+            }));
     return options.length ? (
       <select required={field.required} value={value} onChange={(event) => onChange(event.target.value)}>
         <option value="">{thai ? "เลือก" : "Select"}</option>
@@ -533,131 +656,136 @@ export function MasterCatalog({ t = text.en }: { t?: AppText } = {}) {
           : null;
     return hint ? <span className="field-hint">{hint}</span> : null;
   };
-  const label = (field: { key: string; label: string }) => (thai ? (thaiField[field.key] ?? field.label) : field.label);
+  const label = (field: { key: string; label: string }) =>
+    thai
+      ? (thaiField[resource === "donor-strains" || field.key === "strainId" ? "strain" : field.key] ?? field.label)
+      : field.label;
   return (
-    <section className="master-catalog task-surface">
-      <div>
-        <p className="eyebrow">{thai ? "รายการที่ใช้ซ้ำ" : "REUSABLE REFERENCE LISTS"}</p>
-        <h2>{thai ? "บุคลากร วัสดุ และโครงการวิจัย" : "People, materials and experiment groups"}</h2>
-        <p className="task-intro">
-          {thai
-            ? "เลือกประเภทข้อมูลหนึ่งรายการเพื่อเพิ่ม แก้ไข หรือเลิกใช้ โดยประวัติเดิมจะไม่ถูกลบ"
-            : "Choose one data type to add, edit or retire without deleting historical records."}
-        </p>
-      </div>
-      <div className="master-catalog__layout">
-        <label className="master-category-select">
-          {thai ? "ประเภทข้อมูล" : "Data type"}
-          <select value={resource} onChange={(event) => setResource(event.target.value as MasterResource)}>
-            {(Object.keys(masterConfig) as MasterResource[]).map((key) => (
-              <option key={key} value={key}>
-                {thai ? thaiResource[key] : masterConfig[key].label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <nav className="admin-toolbar" aria-label={thai ? "ประเภทข้อมูล" : "Data type"}>
-          {(Object.keys(masterConfig) as MasterResource[]).map((key) => (
-            <button
-              type="button"
-              key={key}
-              aria-pressed={resource === key}
-              className={resource === key ? "tab tab--active" : "tab"}
-              onClick={() => setResource(key)}
-            >
-              {thai ? thaiResource[key] : masterConfig[key].label}
-            </button>
+    <>
+      <details className="management-create">
+        <summary>{thai ? `เพิ่ม${thaiResource[resource]}` : `Add ${config.label}`}</summary>
+        <form className="form-card form-card--inline" onSubmit={submit}>
+          {config.fields.map((field) => (
+            <label key={field.key}>
+              {label(field)}
+              {fieldEditor(field, form[field.key] ?? "", (value) => setForm({ ...form, [field.key]: value }))}
+              {formatHint(field)}
+            </label>
           ))}
-        </nav>
-        <div className="master-catalog__content">
-          <details className="management-create">
-            <summary>{thai ? `เพิ่ม${thaiResource[resource]}` : `Add ${config.label}`}</summary>
-            <form className="form-card form-card--inline" onSubmit={submit}>
-              {config.fields.map((field) => (
-                <label key={field.key}>
-                  {label(field)}
-                  {fieldEditor(field, form[field.key] ?? "", (value) => setForm({ ...form, [field.key]: value }))}
-                  {formatHint(field)}
-                </label>
-              ))}
-              <RecordingOperator />
-              <button className="button button--primary" type="submit">
-                {thai ? `เพิ่ม${thaiResource[resource]}` : "Save"}
-              </button>
-            </form>
-          </details>
-          {editing && (
-            <form className="form-card" onSubmit={saveEdit}>
-              <h3>{thai ? `แก้ไข${thaiResource[resource]}` : `Edit ${config.label}`}</h3>
-              {config.fields.map((field) => (
-                <label key={field.key}>
-                  {label(field)}
-                  {fieldEditor(field, String(editing[field.key] ?? ""), (value) =>
-                    setEditing({ ...editing, [field.key]: value }),
-                  )}
-                  {formatHint(field)}
-                </label>
-              ))}
-              <div className="button-row">
-                <RecordingOperator />
-                <button className="button button--primary">{thai ? "บันทึกการแก้ไข" : "Save changes"}</button>
-                <button className="button button--secondary" type="button" onClick={() => setEditing(null)}>
-                  {thai ? "ยกเลิก" : "Cancel"}
-                </button>
-              </div>
-            </form>
-          )}
-          {message && (
-            <p className="notice" role="status">
-              {message}
-            </p>
-          )}
-          {error && <ErrorMessage message={error} toast />}
-          {loading ? (
-            <p className="notice" role="status">
-              {thai ? "กำลังโหลดข้อมูล…" : "Loading master data…"}
-            </p>
-          ) : loadFailed ? (
-            <button className="button button--secondary" type="button" onClick={load}>
-              {thai ? "ลองอีกครั้ง" : "Retry"}
+          <RecordingOperator />
+          <button className="button button--primary" type="submit" disabled={!writable || strain?.active === false}>
+            {thai ? `เพิ่ม${thaiResource[resource]}` : "Save"}
+          </button>
+        </form>
+      </details>
+      {editing && (
+        <form className="form-card" onSubmit={saveEdit}>
+          <h3>{thai ? `แก้ไข${thaiResource[resource]}` : `Edit ${config.label}`}</h3>
+          {editFields.map((field) => (
+            <label key={field.key}>
+              {label(field)}
+              {fieldEditor(field, String(editing[field.key] ?? ""), (value) =>
+                setEditing({ ...editing, [field.key]: value }),
+              )}
+              {formatHint(field)}
+            </label>
+          ))}
+          <div className="button-row">
+            <RecordingOperator />
+            <button className="button button--primary" disabled={!writable}>
+              {thai ? "บันทึกการแก้ไข" : "Save changes"}
             </button>
-          ) : items.length === 0 ? (
-            <Empty message={thai ? "ยังไม่มีรายการในหมวดนี้" : "No master records"} />
-          ) : (
-            <div className="list">
-              {items.map((item) => (
-                <div className="list-row" key={String(item.id)}>
-                  <span>
-                    <strong>
-                      {String(item.name ?? item.code ?? item.label ?? item.lotCode ?? item.boxCode ?? item.strain)}
-                    </strong>
-                    <small>
-                      {config.fields.map((field) => `${label(field)}: ${String(item[field.key] ?? "—")}`).join(" · ")}
-                    </small>
-                  </span>
-                  <span>
-                    <span className="pill">
-                      {item.active === false ? (thai ? "เลิกใช้แล้ว" : "inactive") : thai ? "กำลังใช้งาน" : "active"}
-                    </span>
-                    <button className="inline-action" type="button" onClick={() => setEditing(item)}>
-                      {thai ? "แก้ไข" : "Edit"}
-                    </button>
-                    {item.active !== false && (
-                      <button
-                        className="inline-action inline-action--danger"
-                        type="button"
-                        onClick={() => void inactivate(item)}
-                      >
-                        {thai ? "เลิกใช้" : "Inactivate"}
-                      </button>
-                    )}
-                  </span>
-                </div>
-              ))}
+            <button className="button button--secondary" type="button" onClick={() => setEditing(null)}>
+              {thai ? "ยกเลิก" : "Cancel"}
+            </button>
+          </div>
+        </form>
+      )}
+      {message && (
+        <p className="notice" role="status">
+          {message}
+        </p>
+      )}
+      {error && <ErrorMessage message={error} toast />}
+      {loading ? (
+        <p className="notice" role="status">
+          {thai ? "กำลังโหลดข้อมูล…" : "Loading master data…"}
+        </p>
+      ) : loadFailed ? (
+        <button className="button button--secondary" type="button" onClick={load}>
+          {thai ? "ลองอีกครั้ง" : "Retry"}
+        </button>
+      ) : items.length === 0 ? (
+        <Empty message={thai ? "ยังไม่มีรายการในหมวดนี้" : "No master records"} />
+      ) : (
+        <div className="list">
+          {items.map((item) => (
+            <div className="list-row" key={String(item.id)}>
+              <span>
+                <strong>
+                  {String(
+                    item.name ??
+                      item.code ??
+                      item.label ??
+                      item.lotCode ??
+                      item.boxCode ??
+                      item.batchCode ??
+                      (thai ? "ชุดเซลล์ผู้ให้" : "Donor batch"),
+                  )}
+                </strong>
+                {resource !== "donor-strains" && (
+                  <small>
+                    {config.fields.map((field) => `${label(field)}: ${String(item[field.key] ?? "—")}`).join(" · ")}
+                  </small>
+                )}
+              </span>
+              <span>
+                <span className="pill">
+                  {item.active === false ? (thai ? "เลิกใช้แล้ว" : "inactive") : thai ? "กำลังใช้งาน" : "active"}
+                </span>
+                {resource === "donor-strains" && (
+                  <button
+                    className="inline-action"
+                    type="button"
+                    disabled={String(item.id).startsWith("queued-")}
+                    onClick={() => onSelectStrain(item)}
+                  >
+                    {thai ? "จัดการชุดเซลล์ผู้ให้" : "Manage batches"}
+                  </button>
+                )}
+                <button
+                  className="inline-action"
+                  type="button"
+                  disabled={!writable || String(item.id).startsWith("queued-")}
+                  onClick={() => setEditing(item)}
+                >
+                  {thai ? "แก้ไข" : "Edit"}
+                </button>
+                {item.active !== false && (
+                  <button
+                    className="inline-action inline-action--danger"
+                    type="button"
+                    disabled={!writable || String(item.id).startsWith("queued-")}
+                    onClick={() => void setActive(item, false)}
+                  >
+                    {thai ? "เลิกใช้" : "Inactivate"}
+                  </button>
+                )}
+                {item.active === false && (resource === "donor-strains" || resource === "donor-cell-lines") && (
+                  <button
+                    className="inline-action"
+                    type="button"
+                    disabled={!writable || strain?.active === false}
+                    onClick={() => void setActive(item, true)}
+                  >
+                    {thai ? "เปิดใช้อีกครั้ง" : "Reactivate"}
+                  </button>
+                )}
+              </span>
             </div>
-          )}
+          ))}
         </div>
-      </div>
-    </section>
+      )}
+    </>
   );
 }

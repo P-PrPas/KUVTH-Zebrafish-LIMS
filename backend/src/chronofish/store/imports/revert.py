@@ -21,8 +21,12 @@ HISTORICAL_TABLES = {"historical_experiment", "historical_lot", "historical_stag
 TABLES = set(RESOURCE_TABLE.values()) | {"embryo_observation", "fish_observation"} | HISTORICAL_TABLES
 
 
-def fingerprint(row):
-    return hashlib.sha256(json.dumps(dict(row), sort_keys=True, default=str).encode()).hexdigest()
+def fingerprint(table, row):
+    values = dict(row)
+    # Preserve manifests recorded before historical lots gained a donor batch link.
+    if table == "historical_lot" and values.get("donor_cell_line_id") is None:
+        values.pop("donor_cell_line_id", None)
+    return hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def collections(before, after):
@@ -47,12 +51,12 @@ def manifest(connection, before, after, job_id):
             return None
         for key in new.keys() - old.keys():
             row = connection.execute(text(f"SELECT * FROM {table} WHERE id = :id"), {"id": key}).mappings().one()
-            result.setdefault(table, {})[key] = fingerprint(row)
+            result.setdefault(table, {})[key] = fingerprint(table, row)
     for table in HISTORICAL_TABLES:
         for row in connection.execute(
             text(f"SELECT * FROM {table} WHERE import_job_id = :job AND deleted_at IS NULL"), {"job": job_id}
         ).mappings():
-            result.setdefault(table, {})[str(row["id"])] = fingerprint(row)
+            result.setdefault(table, {})[str(row["id"])] = fingerprint(table, row)
     return result
 
 
@@ -68,7 +72,7 @@ def revert_manifest(connection, records, job_id, now):
                 .mappings()
                 .first()
             )
-            if row is None or fingerprint(row) != expected:
+            if row is None or fingerprint(table, row) != expected:
                 raise APIError(409, "revert_dependency", f"{table} {key} changed after import")
             if connection.execute(
                 text("SELECT id FROM correction_request WHERE target_id = :id AND status = 'pending' LIMIT 1"),
@@ -100,8 +104,9 @@ def revert_manifest(connection, records, job_id, now):
                     raise APIError(409, "revert_dependency", f"{parent} {key} is used by {table}")
     connection.execute(text("DELETE FROM specimen_fish_link WHERE import_job_id = :job"), {"job": job_id})
     for table, rows in records.items():
+        assignments = "deleted_at = :now, active = FALSE" if table == "donor_cell_line" else "deleted_at = :now"
         for key in rows:
-            connection.execute(text(f"UPDATE {table} SET deleted_at = :now WHERE id = :id"), {"now": now, "id": key})
+            connection.execute(text(f"UPDATE {table} SET {assignments} WHERE id = :id"), {"now": now, "id": key})
 
 
 def _refuse(record: str, why: str) -> APIError:

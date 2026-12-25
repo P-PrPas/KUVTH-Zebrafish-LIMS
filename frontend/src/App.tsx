@@ -635,7 +635,7 @@ function Workspace({ user, onLogout }: { user: AuthUser; onLogout: () => void })
         >
           <fieldset
             className="page-gate"
-            disabled={writePage && !currentOperator}
+            disabled={writePage && page !== "master" && !currentOperator}
             aria-describedby={writePage && !currentOperator ? "operator-gate" : undefined}
             onInvalid={(event: FormEvent<HTMLElement>) => {
               const field = event.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
@@ -681,7 +681,7 @@ function Workspace({ user, onLogout }: { user: AuthUser; onLogout: () => void })
             {page === "due" && <Due t={t} />}
             {page === "batches" && <Batches t={t} />}
             {page === "fish" && <Fish t={t} />}
-            {page === "master" && <Master t={t} />}
+            {page === "master" && <Master t={t} writable={Boolean(currentOperator)} />}
             {page === "timing" && <Timing t={t} />}
             {page === "promotions" && <Promotions t={t} />}
             {page === "audit" && isAdmin && <Audit t={t} />}

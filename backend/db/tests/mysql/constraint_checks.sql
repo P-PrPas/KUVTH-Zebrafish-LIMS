@@ -35,8 +35,10 @@ CALL expect_failure('arm type enum must be enforced',
 
 INSERT INTO treatment_group (id, code, arm_type, active, created_at, updated_at) VALUES
     ('44444444-0000-7000-8000-000000000001', 'CONTROL', 'SCNT', TRUE, NOW(), NOW());
-INSERT INTO donor_cell_line (id, strain, preparation, batch_code, active, created_at, updated_at) VALUES
-    ('55555555-0000-7000-8000-000000000001', 'AB', 'DISSOCIATED', 'AB240426_e48h', TRUE, NOW(), NOW());
+INSERT INTO donor_strain (id, code, created_at, updated_at) VALUES
+    ('55555555-0000-7000-8000-000000000002', 'CONSTRAINT_TEST_STRAIN', NOW(), NOW());
+INSERT INTO donor_cell_line (id, strain_id, strain, preparation, batch_code, active, created_at, updated_at) VALUES
+    ('55555555-0000-7000-8000-000000000001', '55555555-0000-7000-8000-000000000002', 'CONSTRAINT_TEST_STRAIN', 'DISSOCIATED', 'AB240426_e48h', TRUE, NOW(), NOW());
 
 CALL expect_failure('only one current timing profile is allowed per protocol',
     'INSERT INTO stage_timing_profile (id, protocol_id, version, name, is_current, created_at, updated_at) VALUES (''01900000-0000-7000-8000-000000000099'', ''01900000-0000-7000-8000-000000000001'', 2, ''Duplicate current'', TRUE, NOW(), NOW())');

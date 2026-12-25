@@ -42,6 +42,46 @@ describe("browser shell workflows", () => {
     expect(element.querySelector('main[data-page="imports"]')).not.toBeNull();
     await act(async () => root.unmount());
   });
+  it("allows master and donor batch navigation without a recording operator", async () => {
+    const user = { id: "admin-1", email: "admin@ku.th", role: "admin" };
+    localStorage.setItem("chronofish.language", "en");
+    localStorage.setItem("chronofish.auth_user", JSON.stringify(user));
+    sessionStorage.removeItem("chronofish.operator_id");
+    window.history.replaceState(null, "", "/admin#master");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path.endsWith("/auth/me")) return new Response(JSON.stringify({ user }));
+        const items = path.includes("/donor-strains?")
+          ? [{ id: "strain-1", code: "AB", active: true }]
+          : path.includes("/donor-cell-lines?")
+            ? [{ id: "batch-1", strainId: "strain-1", batchCode: "First batch", active: true }]
+            : [];
+        return new Response(JSON.stringify({ items }));
+      }),
+    );
+    const element = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(element);
+    const click = async (name: string) => {
+      const button = Array.from(element.querySelectorAll("button")).find((item) => item.textContent === name);
+      expect(button?.disabled).toBe(false);
+      await act(async () => {
+        button?.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+    await act(async () => root.render(<App />));
+    expect(element.querySelector(".operator-gate")).not.toBeNull();
+    expect(element.querySelector<HTMLFieldSetElement>(".page-gate")?.disabled).toBe(false);
+    await click("Donor cells");
+    await click("Manage batches");
+    expect(element.textContent).toContain("First batch");
+    expect(element.querySelector<HTMLButtonElement>(".master-catalog form [type=submit]")?.disabled).toBe(true);
+    expect(element.querySelectorAll(".master-catalog .list-row button:disabled")).toHaveLength(2);
+    await act(async () => root.unmount());
+  });
+
   it.each(["th", "en"] as const)("keeps operator selection accessible in %s", async (language) => {
     localStorage.setItem("chronofish.language", language);
     sessionStorage.removeItem("chronofish.operator_id");

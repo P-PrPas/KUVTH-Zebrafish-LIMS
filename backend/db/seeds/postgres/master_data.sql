@@ -39,10 +39,19 @@ SELECT * FROM (VALUES
 ) AS v(id, code, name, description, active, created_at, updated_at)
 WHERE NOT EXISTS (SELECT 1 FROM experiment_group WHERE experiment_group.code_norm = LOWER(TRIM(v.code)));
 
+INSERT INTO donor_strain (id, code, created_at, updated_at)
+SELECT v.id, v.code, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00'
+FROM (VALUES
+    ('31000000-0000-7000-8000-000000000001', 'AB'),
+    ('31000000-0000-7000-8000-000000000002', 'TU'),
+    ('31000000-0000-7000-8000-000000000003', 'NHGRI')
+) AS v(id, code)
+ON CONFLICT (code_norm) DO NOTHING;
+
 -- Three strains x two preparations.  batch_code is left NULL here; the lab
 -- adds dated cell batches (e.g. 'AB240426_e48h') as they prepare them.
-INSERT INTO donor_cell_line (id, strain, preparation, batch_code, active, created_at, updated_at)
-SELECT * FROM (VALUES
+INSERT INTO donor_cell_line (id, strain_id, strain, preparation, batch_code, active, created_at, updated_at)
+SELECT v.id, s.id, s.code, v.preparation, v.batch_code, v.active, v.created_at, v.updated_at FROM (VALUES
     ('30000000-0000-7000-8000-000000000001', 'AB',    'DISSOCIATED', NULL::varchar, TRUE, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00'),
     ('30000000-0000-7000-8000-000000000002', 'AB',    'CHUNKS',      NULL::varchar, TRUE, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00'),
     ('30000000-0000-7000-8000-000000000003', 'TU',    'DISSOCIATED', NULL::varchar, TRUE, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00'),
@@ -50,10 +59,8 @@ SELECT * FROM (VALUES
     ('30000000-0000-7000-8000-000000000005', 'NHGRI', 'DISSOCIATED', NULL::varchar, TRUE, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00'),
     ('30000000-0000-7000-8000-000000000006', 'NHGRI', 'CHUNKS',      NULL::varchar, TRUE, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00')
 ) AS v(id, strain, preparation, batch_code, active, created_at, updated_at)
-WHERE NOT EXISTS (
-    SELECT 1 FROM donor_cell_line d
-    WHERE d.strain = v.strain AND d.preparation = v.preparation AND d.batch_code IS NULL
-);
+JOIN donor_strain s ON s.code_norm = LOWER(TRIM(v.strain))
+ON CONFLICT (strain_norm, preparation_norm, batch_code_norm) DO NOTHING;
 
 INSERT INTO treatment_group (id, code, name, arm_type, active, created_at, updated_at)
 SELECT * FROM (VALUES

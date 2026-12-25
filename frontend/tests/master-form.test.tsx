@@ -133,7 +133,7 @@ describe("master data form", () => {
 
     const expected = [
       ["Operators", ["Name"]],
-      ["Donor cells", ["Strain", "Types of Specimen", "Preservation", "Batch code", "Cryovial / sample detail"]],
+      ["Donor cells", ["Strain"]],
       ["Recipient egg lots", ["Breed", "Egg stripping date", "Donor fish code", "Label"]],
       ["Egg holding medium", ["Lot code", "Requested format: [medium name] YYYY-NN"]],
       ["Treatment groups", ["Code", "Name", "Arm type"]],
@@ -153,6 +153,109 @@ describe("master data form", () => {
       expect.arrayContaining(["Select", "KU"]),
     );
     root.unmount();
+  });
+
+  it("lists strains once and writes batch changes against the selected batch", async () => {
+    const strains = [
+      { id: "strain-ab", code: "AB", active: true },
+      { id: "strain-tu", code: "TU", active: true },
+    ];
+    const batch = { strainId: "strain-ab", strain: "AB", preparation: "CHUNKS", preservation: "FRESH" };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "https://example.com");
+      if (init?.method) return new Response(JSON.stringify({ id: "written" }));
+      if (url.pathname.endsWith("/donor-strains")) return new Response(JSON.stringify({ items: strains }));
+      if (url.pathname.endsWith("/donor-cell-lines")) {
+        return new Response(
+          JSON.stringify(
+            url.searchParams.has("cursor")
+              ? { items: [{ ...batch, id: "batch-2", batchCode: "Second" }] }
+              : {
+                  items: [
+                    { ...batch, id: "batch-1", batchCode: "First" },
+                    { ...batch, strainId: "strain-tu", strain: "TU", id: "batch-3", batchCode: "Other strain" },
+                  ],
+                  nextCursor: "2",
+                },
+          ),
+        );
+      }
+      return new Response(JSON.stringify({ items: [] }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("confirm", () => true);
+    const element = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(element);
+    const click = async (name: string, within: ParentNode = element) => {
+      const button = Array.from(within.querySelectorAll("button")).find((item) => item.textContent === name);
+      expect(button).toBeDefined();
+      await act(async () => {
+        button?.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+    await act(async () => root.render(<MasterCatalog />));
+    await click("Donor cells");
+    const strainRows = Array.from(element.querySelectorAll(".list-row"));
+    expect(strainRows.map((row) => row.querySelector("strong")?.textContent)).toEqual(["AB", "TU"]);
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/donor-cell-lines"))).toBe(false);
+    await click("Manage batches", strainRows[0]);
+    const batchRows = Array.from(element.querySelectorAll(".list-row"));
+    expect(batchRows.map((row) => row.querySelector("strong")?.textContent)).toEqual(["First", "Second"]);
+    const create = element.querySelector<HTMLFormElement>(".master-catalog__content form")!;
+    expect(create.textContent).toContain("Types of Specimen");
+    expect(create.textContent).toContain("Preservation");
+    expect(create.textContent).toContain("Cryovial / sample detail");
+    const setInput = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    const setSelect = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+    const submit = async (form: HTMLFormElement) => {
+      await act(async () => {
+        form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+    await act(async () => {
+      const [preparation, preservation] = create.querySelectorAll("select");
+      setSelect?.call(preparation, "DISSOCIATED");
+      preparation.dispatchEvent(new Event("change", { bubbles: true }));
+      setSelect?.call(preservation, "CRYOPRESERVED");
+      preservation.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await submit(create);
+    await click("Edit", batchRows[0]);
+    const edit = element.querySelector<HTMLFormElement>(".master-catalog__content > form")!;
+    const batchCode = edit.querySelector("input")!;
+    await act(async () => {
+      setInput?.call(batchCode, "Renamed batch");
+      batchCode.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await submit(edit);
+    await click("Inactivate", batchRows[1]);
+    await click("Reactivate", batchRows[1]);
+    const writes = fetchMock.mock.calls
+      .filter(([, init]) => init?.method)
+      .map(([input, init]) => [
+        new URL(String(input), "https://example.com").pathname.split("/").slice(3).join("/"),
+        init?.method,
+        JSON.parse(String(init?.body)),
+      ]);
+    expect(writes).toEqual([
+      [
+        "donor-cell-lines",
+        "POST",
+        { strainId: "strain-ab", preparation: "DISSOCIATED", preservation: "CRYOPRESERVED" },
+      ],
+      [
+        "donor-cell-lines/batch-1",
+        "PATCH",
+        { batchCode: "Renamed batch", preparation: "CHUNKS", preservation: "FRESH", sampleInfo: null },
+      ],
+      ["donor-cell-lines/batch-2", "PATCH", { active: false }],
+      ["donor-cell-lines/batch-2", "PATCH", { active: true }],
+    ]);
+    await click("Back to strains");
+    expect(element.querySelectorAll(".list-row")).toHaveLength(2);
+    await act(async () => root.unmount());
   });
 
   it("uses the requested Thai donor-cell and egg-medium labels and lot format", async () => {

@@ -27,7 +27,8 @@ SHEETS = {
     "specimen": "specimen_code fish_code specimen_kind specimen_type collected_on frozen_on storage".split(),
 }
 REQUIRED = {
-    "experiment_batch": set(SHEETS["experiment_batch"]) - {"donor_batch_code"},
+    "experiment_batch": set(SHEETS["experiment_batch"])
+    - {"donor_strain", "donor_preparation", "donor_derivation", "donor_batch_code"},
     "embryo": {"batch_code", "lot_no", "seq_in_lot"},
     "clone_fish": {"fish_code", "status", "biological_condition", "sex"},
     "embryo_observation": set(SHEETS["embryo_observation"]),
@@ -64,7 +65,7 @@ def template_bytes(state: Any) -> bytes:
         ["embryo", "1 แถวต่อเอ็มบริโอที่ติดตาม ไม่สร้างเอ็มบริโอจากยอด n_activated อัตโนมัติ"],
         ["embryo_code", "เว้นได้ ระบบสร้าง {batch_code}_{lot_no}_{seq_in_lot} ใช้รหัสนี้ใน sheet อ้างอิง"],
         ["clone_fish", "dob และ donor ต้องมีถ้าไม่ระบุ embryo_code; running_no และ ID ระบบสร้างให้"],
-        ["donor", "เลือก donor ที่มีอยู่จาก Reference ให้ตรง strain/preparation/derivation/batch_code"],
+        ["donor", "ใช้ donor_batch_code เดิม หรือระบุ strain/preparation/derivation เพื่อสร้าง batch ใหม่"],
         ["Master data", "site/operator/observer/treatment_group/fish_box ต้องตรง Reference เพิ่มผ่านระบบก่อน import"],
         ["Dates", "YYYY-MM-DD; เวลา YYYY-MM-DD HH:MM[:SS] ใช้ timezone ของ site; observed_on เป็นวันไทย"],
         ["Unknown", "ไม่ทราบเพศใช้ UNKNOWN (ND ใน Rev1); ไม่ทราบสถานะใช้ UNKNOWN ห้ามอนุมานจากผลเก่า"],
@@ -104,6 +105,7 @@ def template_bytes(state: Any) -> bytes:
         ("operators", "name"),
         ("treatment-groups", "code"),
         ("fish-boxes", "boxCode"),
+        ("donor-strains", "code"),
         ("donor-cell-lines", "strain"),
     ]:
         for item in state.entities[resource].values():

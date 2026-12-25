@@ -530,7 +530,9 @@ def apply_v5(state: Any, records: list[dict], ctx: WriteContext, job_id: str) ->
         if resource not in {"batches", "injection-lots", "embryos", "fish", "specimens", "control-arm-counts"}:
             historical.entities[resource] = state.entities[resource]
     historical_targets = (
-        apply_template(historical, list(historical_records.values()), ctx, job_id) if historical_records else {}
+        apply_template(historical, list(historical_records.values()), ctx, job_id, donor_state=state)
+        if historical_records
+        else {}
     )
     canonical = [r for r in canonical if r["id"] not in historical_records]
     targets = apply_template(state, canonical, ctx, job_id)

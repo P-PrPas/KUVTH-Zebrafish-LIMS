@@ -4,8 +4,8 @@ The two workbooks in `docs/planning/csv-import/v5` define the customer contract.
 The same original bytes are packaged under
 `backend/src/chronofish/services/templates` for production downloads.
 
-1. Create the referenced sites (including time zones), operators, donor cell
-   lines, treatment groups when known, and fish boxes in master data first.
+1. Create the referenced sites (including time zones), operators, donor
+   strains, treatment groups when known, and fish boxes in master data first.
 2. Download **experiment v5** or **registry v5** from the import page.
 3. Upload one XLSX at a time. Import experiments before a registry that refers
    to their embryos. Select the data sheets; the example sheet is never selected
@@ -13,6 +13,18 @@ The same original bytes are packaged under
 4. Review the source blocks, run **Validate all records**, then confirm the
    complete job. Validation makes no canonical writes. Confirmation runs in a
    single transaction, including aggregate counts and shared specimen links.
+
+For an existing donor batch, enter its `donor_batch_code`. Any supplied donor
+strain, preparation, and derivation must agree with that batch. For a new
+donor batch, enter a new code, an active donor strain code, preparation, and
+derivation. A successful confirmation creates the batch in Master Data,
+including for historical aggregate lots. Validation checks the same rules
+without saving the batch. Codes match regardless of letter case and surrounding
+spaces. Ambiguous and inactive batch codes require reconciliation in Master
+Data. Reverting a job deactivates any donor batch that job created. To reuse
+its code, reactivate that batch in Master Data before validating the new job.
+For older records with a blank batch code, supply strain, preparation, and
+derivation to match an existing unnamed batch.
 
 ## Mapping
 

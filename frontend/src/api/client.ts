@@ -177,6 +177,8 @@ export const WRITE_KINDS: Record<string, WriteKind> = {
   "POST /sites": "operator",
   "PATCH /sites/{id}": "operator",
   "POST /operators": "operator",
+  "POST /donor-strains": "operator",
+  "PATCH /donor-strains/{id}": "operator",
   "POST /donor-cell-lines": "operator",
   "POST /recipient-egg-lots": "operator",
   "POST /csof-lots": "operator",

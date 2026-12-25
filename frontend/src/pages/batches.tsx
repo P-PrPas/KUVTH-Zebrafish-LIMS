@@ -2,6 +2,7 @@ import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { type ApiItem, get, operatorId } from "../api/client";
 import { cachedUser } from "../auth";
 import { Empty, ErrorMessage, RecordingOperator } from "../components";
+import { donorBatchLabel } from "../donor-batch";
 import { parseFilters, withFilters } from "../filters";
 import { notify } from "../notifications";
 import { saveObservationLocation } from "../observation-draft";
@@ -961,7 +962,7 @@ function BatchDetail({ batch, t, onBack }: { batch: ApiItem; t: AppText; onBack:
                   .filter((item) => item.active !== false)
                   .map((item) => (
                     <option key={String(item.id)} value={String(item.id)}>
-                      {String(item.strain ?? item.batchCode ?? item.id)}
+                      {donorBatchLabel(item)}
                     </option>
                   ))}
               </select>
@@ -1093,7 +1094,8 @@ function BatchDetail({ batch, t, onBack }: { batch: ApiItem; t: AppText; onBack:
                 {thai ? "ชุดตัวอ่อน" : "Lot"} {String(item.lotNo)}
               </h2>
               <p className="muted">
-                {thai ? "เซลล์ผู้ให้" : "Donor"} {masterName(masters["donor-cell-lines"], item.donorCellLineId)} ·{" "}
+                {thai ? "เซลล์ผู้ให้" : "Donor"}{" "}
+                {donorBatchLabel(masters["donor-cell-lines"]?.find((donor) => donor.id === item.donorCellLineId))} ·{" "}
                 {String(item.nActivated ?? 0)} {thai ? "ตัวอ่อน" : "activated"} ·{" "}
                 {formatBangkokDateTime(String(item.activatedAt ?? ""))}
               </p>

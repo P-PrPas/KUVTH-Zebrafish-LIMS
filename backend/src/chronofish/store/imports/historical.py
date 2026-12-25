@@ -543,6 +543,8 @@ class ImportHistorical(ImportBase):
         donor: Any = None,
         injection: Any = None,
         activation_clock: str | None = None,
+        *,
+        donor_cell_line_id: str | None = None,
     ) -> str | None:
         lot = str(lot_no).strip() if lot_no is not None else ""
         if not lot:
@@ -569,8 +571,8 @@ class ImportHistorical(ImportBase):
         connection.execute(
             text(
                 "INSERT INTO historical_lot (id, import_job_id, historical_experiment_id, source_key, "
-                "lot_no_source, donor_source, injection_source, activation_local_time, created_at) "
-                "VALUES (:id, :job, :experiment, :key, :lot, :donor, :injection, :clock, :now)"
+                "lot_no_source, donor_source, donor_cell_line_id, injection_source, activation_local_time, created_at) "
+                "VALUES (:id, :job, :experiment, :key, :lot, :donor, :donor_id, :injection, :clock, :now)"
             ),
             {
                 "id": lot_id,
@@ -579,6 +581,7 @@ class ImportHistorical(ImportBase):
                 "key": key,
                 "lot": lot,
                 "donor": str(donor) if donor is not None else None,
+                "donor_id": donor_cell_line_id,
                 "injection": str(injection) if injection is not None else None,
                 "clock": activation_clock,
                 "now": now,

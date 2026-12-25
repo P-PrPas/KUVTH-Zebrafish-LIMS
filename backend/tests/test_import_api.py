@@ -27,7 +27,7 @@ from chronofish.store.sql import SQLStore
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
-def v5_master_data(client, book):
+def v5_master_data(client, book, *, preregister_donor=True):
     from chronofish.services.import_v5 import EXPERIMENT, FISH
 
     suffix = uuid7()[-10:]
@@ -35,16 +35,35 @@ def v5_master_data(client, book):
     for resource, body in [
         ("sites", {"code": site, "name": site, "timeZone": "Asia/Bangkok"}),
         ("operators", {"name": operator}),
-        (
-            "donor-cell-lines",
-            {"strain": "AB", "preparation": "DISSOCIATED", "preservation": "FRESH", "batchCode": suffix},
-        ),
         ("treatment-groups", {"code": group, "name": group, "armType": "SCNT"}),
     ]:
         response = client.post(f"/api/v1/{resource}", json=body, headers={"X-Idempotency-Key": uuid7()})
         assert response.status_code == 201, response.text
+    strain = f"AB-{suffix}"
+    response = client.post("/api/v1/donor-strains", json={"code": strain}, headers={"X-Idempotency-Key": uuid7()})
+    assert response.status_code == 201, response.text
+    strain_id = response.json()["id"]
+    if preregister_donor:
+        response = client.post(
+            "/api/v1/donor-cell-lines",
+            json={
+                "strainId": strain_id,
+                "preparation": "DISSOCIATED",
+                "preservation": "FRESH",
+                "batchCode": suffix,
+            },
+            headers={"X-Idempotency-Key": uuid7()},
+        )
+        assert response.status_code == 201, response.text
     if EXPERIMENT in book:
-        for cell, value in {"H5": site, "B6": operator, "E6": group, "G13": suffix, "B13": "B" + suffix}.items():
+        for cell, value in {
+            "H5": site,
+            "B6": operator,
+            "E6": group,
+            "G13": suffix,
+            "D13": strain,
+            "B13": "B" + suffix,
+        }.items():
             book[EXPERIMENT][cell] = value
         from chronofish.services.import_v5 import EMBRYOS
 
@@ -53,6 +72,7 @@ def v5_master_data(client, book):
         for row in (9, 13):
             for col, value in {
                 "A": f"F{row}-{suffix}",
+                "E": strain,
                 "M": site,
                 "U": operator,
                 "H": suffix,
@@ -85,24 +105,32 @@ def test_v5_forms_inspect_download_validate_commit_and_atomic_failure(import_cli
         assert response.content == download_bytes(kind)
     assert client.get("/api/v1/imports/template?kind=other").status_code == 400
     book = experiment()
-    v5_master_data(client, book)
+    donor_code = v5_master_data(client, book, preregister_donor=False)
     inspected = client.post("/api/v1/imports/inspect", files={"files": ("v5.xlsx", download_bytes("experiment"), XLSX)})
     assert inspected.json()["files"][0]["templateSheets"] == [EXPERIMENT, EMBRYOS]
     created = v5_job(client, book, [EXPERIMENT, EMBRYOS])
     job_id = created["job"]["id"]
     before = client.get("/api/v1/batches").json()
+    donors_before = client.get("/api/v1/donor-cell-lines").json()
     for cell, value in {"N8": 1, "N10": "NORMAL", "AH8": 1, "AH9": "12:00:00", "AH10": "NORMAL"}.items():
         book[EMBRYOS][cell] = value
     invalid_time = v5_job(client, book, [EXPERIMENT, EMBRYOS])
     response = client.post(f"/api/v1/imports/{invalid_time['job']['id']}/confirm-template", json={"revision": 1})
     assert response.status_code == 422 and "full date and time" in response.text, response.text
     assert client.get("/api/v1/batches").json() == before
+    assert client.get("/api/v1/donor-cell-lines").json() == donors_before
     response = client.post(f"/api/v1/imports/{job_id}/validate-template", json={"revision": 1})
     assert response.status_code == 200, response.text
     assert client.get("/api/v1/batches").json() == before
+    assert client.get("/api/v1/donor-cell-lines").json() == donors_before
     response = client.post(f"/api/v1/imports/{job_id}/confirm-template", json={"revision": 1})
     assert response.status_code == 200, response.text
     assert response.json()["recordCount"] == 2
+    state = read_all(client.app.state.store)
+    donor = next(d for d in state.entities["donor-cell-lines"].values() if d.get("batchCode") == donor_code)
+    assert donor["strainId"] in state.entities["donor-strains"]
+    assert donor["strain"] == f"AB-{donor_code}"
+    assert any(lot["donorCellLineId"] == donor["id"] for lot in state.entities["injection-lots"].values())
     book = registry()
     book[FISH]["J9"] = "Abnormal"
     book[FISH]["Z10"] = "abnormal"
@@ -315,7 +343,7 @@ def test_v5_aggregate_sql_transaction_and_unknown_treatment(import_client):
     if getattr(client.app.state.store, "engine", None) is None:
         pytest.skip("historical aggregates require SQL")
     book = experiment()
-    v5_master_data(client, book)
+    donor_code = v5_master_data(client, book, preregister_donor=False)
     s = book[EXPERIMENT]
     s["B13"] = "B" * 120 + uuid7()[-10:]
     s["E6"] = None
@@ -326,13 +354,22 @@ def test_v5_aggregate_sql_transaction_and_unknown_treatment(import_client):
     before_r_export = client.get("/api/v1/exports/r-table").content
     created = v5_job(client, book, [EXPERIMENT])
     job_id = created["job"]["id"]
-    for action in ("validate-template", "confirm-template"):
-        response = client.post(f"/api/v1/imports/{job_id}/{action}", json={"revision": 1})
-        assert response.status_code == 200, response.text
+    donors_before = client.get("/api/v1/donor-cell-lines").json()
+    response = client.post(f"/api/v1/imports/{job_id}/validate-template", json={"revision": 1})
+    assert response.status_code == 200, response.text
+    assert client.get("/api/v1/donor-cell-lines").json() == donors_before
+    response = client.post(f"/api/v1/imports/{job_id}/confirm-template", json={"revision": 1})
+    assert response.status_code == 200, response.text
+    state = read_all(client.app.state.store)
+    donor = next(d for d in state.entities["donor-cell-lines"].values() if d.get("batchCode") == donor_code)
+    assert donor["strainId"] in state.entities["donor-strains"]
     assert client.get("/api/v1/batches").json() == before_batches
     assert client.get("/api/v1/analytics/kpi").json() == before_kpi
     assert client.get("/api/v1/exports/r-table").content == before_r_export
-    assert scalar(client, "SELECT COUNT(*) FROM historical_lot WHERE import_job_id = :job", job_id) == 1
+    assert (
+        scalar(client, "SELECT donor_cell_line_id FROM historical_lot WHERE import_job_id = :job", job_id)
+        == donor["id"]
+    )
     imported = client.get(f"/api/v1/imports/{job_id}/records").json()["items"]
     assert all(row["status"] == "imported" for row in imported)
     assert scalar(client, "SELECT COUNT(*) FROM historical_stage_count WHERE import_job_id = :job", job_id) == 2
@@ -346,6 +383,19 @@ def test_v5_aggregate_sql_transaction_and_unknown_treatment(import_client):
     )
     reverted = client.post(f"/api/v1/imports/{job_id}/revert", json={"revision": 2, "reason": "Wrong aggregate file"})
     assert reverted.status_code == 200, reverted.text
+    assert client.get("/api/v1/donor-cell-lines").json() == donors_before
+    assert read_all(client.app.state.store).entities["donor-cell-lines"][donor["id"]]["active"] is False
+    reimport = v5_job(client, book, [EXPERIMENT])
+    response = client.post(f"/api/v1/imports/{reimport['job']['id']}/validate-template", json={"revision": 1})
+    assert response.status_code == 422 and "reserved by an inactive donor batch" in response.text
+    activated = client.patch(
+        f"/api/v1/donor-cell-lines/{donor['id']}",
+        json={"active": True},
+        headers={"X-Idempotency-Key": uuid7()},
+    )
+    assert activated.status_code == 200, activated.text
+    response = client.post(f"/api/v1/imports/{reimport['job']['id']}/validate-template", json={"revision": 1})
+    assert response.status_code == 200, response.text
     for table in ("historical_stage_count", "historical_lot", "historical_experiment"):
         assert (
             scalar(client, f"SELECT COUNT(*) FROM {table} WHERE import_job_id = :job AND deleted_at IS NULL", job_id)

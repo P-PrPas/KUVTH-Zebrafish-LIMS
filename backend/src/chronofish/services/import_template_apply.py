@@ -12,12 +12,20 @@ from ..runtime.values import iso_now, uuid7
 from .import_template import ENUMS, REQUIRED, SHEETS
 
 
-def apply_template(state: Any, records: list[dict], ctx: WriteContext, job_id: str) -> dict[str, tuple[str, str]]:
+def apply_template(
+    state: Any,
+    records: list[dict],
+    ctx: WriteContext,
+    job_id: str,
+    *,
+    donor_state: Any = None,
+) -> dict[str, tuple[str, str]]:
     from ..api.routes.experiments import _create_batch
 
     targets: dict[str, tuple[str, str]] = {}
     now = iso_now()
     location = ""
+    donor_state = state if donor_state is None else donor_state
 
     def fail(message: str) -> None:
         raise APIError(422, "invalid_template", f"{location}: {message}")
@@ -92,19 +100,61 @@ def apply_template(state: Any, records: list[dict], ctx: WriteContext, job_id: s
 
     def donor(row: dict) -> dict:
         strain = text(row.get("donor_strain"))
+        batch_code = text(row.get("donor_batch_code"))
+        metadata = {
+            "strain": ("donor_strain", strain),
+            "preparation": ("donor_preparation", text(row.get("donor_preparation"))),
+            "preservation": ("donor_derivation", text(row.get("donor_derivation"))),
+        }
+        donors = donor_state.entities["donor-cell-lines"]
+        matches = [d for d in donors.values() if text(d.get("batchCode")).casefold() == batch_code.casefold()]
+        enabled = [d for d in matches if d.get("active") is not False and not d.get("deletedAt")]
+        if batch_code:
+            if len(enabled) > 1:
+                fail(f"donor_batch_code: {batch_code!r} matches multiple active donor batches")
+            if enabled:
+                existing = enabled[0]
+                for field, (column, value) in metadata.items():
+                    if value and value.casefold() != text(existing.get(field)).casefold():
+                        fail(f"{column}: disagrees with donor_batch_code {batch_code!r}")
+                    if value and field != "strain":
+                        enum(row, column)
+                return existing
+            if matches:
+                fail(f"donor_batch_code: {batch_code!r} is reserved by an inactive donor batch")
+
+        for column, value in metadata.values():
+            if not value:
+                fail(f"{column}: required")
         preparation = enum(row, "donor_preparation")
         preservation = enum(row, "donor_derivation")
-        matches = [
-            d
-            for d in active("donor-cell-lines")
-            if text(d.get("strain")).casefold() == strain.casefold()
-            and d.get("preparation") == preparation
-            and d.get("preservation") == preservation
-            and text(d.get("batchCode")).casefold() == text(row.get("donor_batch_code")).casefold()
-        ]
-        if len(matches) != 1:
-            fail("donor fields must match exactly one Reference donor, including donor_batch_code")
-        return matches[0]
+        if not batch_code:
+            legacy = [
+                d
+                for d in enabled
+                if text(d.get("strain")).casefold() == strain.casefold()
+                and d.get("preparation") == preparation
+                and d.get("preservation") == preservation
+            ]
+            if len(legacy) != 1:
+                fail("donor fields must match exactly one existing donor with a blank donor_batch_code")
+            return legacy[0]
+
+        strain_master = lookup("donor-strains", "code", strain)
+        item = {
+            "id": uuid7(),
+            "strain": strain_master["code"],
+            "strainId": strain_master["id"],
+            "preparation": preparation,
+            "preservation": preservation,
+            "batchCode": batch_code,
+            "active": True,
+            "createdAt": now,
+            "updatedAt": now,
+        }
+        donors[item["id"]] = item
+        audit(donor_state, ctx, "INSERT", "donor_cell_line", item["id"], None, item)
+        return item
 
     def stage(value: Any, batch: dict | None = None) -> dict:
         profiles = (
@@ -162,7 +212,7 @@ def apply_template(state: Any, records: list[dict], ctx: WriteContext, job_id: s
 
     batch_inputs = {}
     for record, row in groups["experiment_batch"]:
-        location = f"experiment_batch row {record['row_no']}"
+        location = f"{record['sheet_name']} row {record['row_no']}"
         code = text(row["batch_code"])
         site = lookup("sites", "code", row["site"])
         if not site.get("timeZone"):
@@ -288,7 +338,7 @@ def apply_template(state: Any, records: list[dict], ctx: WriteContext, job_id: s
         )
 
     for record, row in groups["clone_fish"]:
-        location = f"clone_fish row {record['row_no']}"
+        location = f"{record['sheet_name']} row {record['row_no']}"
         code = text(row["fish_code"])
         unique("fish", "fishCode", code)
         embryo = lookup("embryos", "embryoCode", row["embryo_code"]) if row.get("embryo_code") else None
@@ -313,7 +363,11 @@ def apply_template(state: Any, records: list[dict], ctx: WriteContext, job_id: s
             if dob and dob != expected:
                 fail("dob disagrees with embryo activation date")
             dob = expected
-        donor_id = donor(row)["id"] if row.get("donor_strain") or not lot else lot["donorCellLineId"]
+        donor_supplied = any(
+            text(row.get(field))
+            for field in ("donor_strain", "donor_preparation", "donor_derivation", "donor_batch_code")
+        )
+        donor_id = donor(row)["id"] if donor_supplied or not lot else lot["donorCellLineId"]
         if lot and donor_id != lot["donorCellLineId"]:
             fail("donor disagrees with embryo activation lot")
         status = enum(row, "status")

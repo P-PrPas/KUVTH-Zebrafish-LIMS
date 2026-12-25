@@ -293,6 +293,20 @@ def test_main_v24_upgrade_and_legacy_passwords_are_preserved(legacy_passwords):
                 ),
                 {"id": uuid7(), "user": user_id, "now": stored_now, "expires": stored_now + timedelta(days=90)},
             )
+        legacy_donors = [
+            {"id": uuid7(), "strain": "AB", "preparation": "DISSOCIATED"},
+            {"id": uuid7(), "strain": " ab ", "preparation": "CHUNKS"},
+            {"id": uuid7(), "strain": "TU", "preparation": "DISSOCIATED"},
+        ]
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO donor_cell_line "
+                    "(id, strain, preparation, batch_code, created_at, updated_at) "
+                    "VALUES (:id, :strain, :preparation, 'legacy-batch', :now, :now)"
+                ),
+                [{**donor, "now": stored_now} for donor in legacy_donors],
+            )
         if legacy_passwords:
             with engine.begin() as connection:
                 connection.execute(
@@ -321,7 +335,7 @@ def test_main_v24_upgrade_and_legacy_passwords_are_preserved(legacy_passwords):
             )
             assert all(after[key] == value for key, value in before.items())
             assert "password_hash" in after and "password_locked_until" in after
-            assert connection.execute(text("SELECT version FROM schema_migrations")).scalar_one() == 27
+            assert connection.execute(text("SELECT version FROM schema_migrations")).scalar_one() == 29
             assert (
                 dict(
                     connection.execute(text("SELECT * FROM auth_session WHERE token_hash = 'upgrade-session'"))
@@ -331,6 +345,24 @@ def test_main_v24_upgrade_and_legacy_passwords_are_preserved(legacy_passwords):
                 == session
             )
             assert list(connection.execute(text("SELECT * FROM protocol ORDER BY id")).mappings()) == protocols
+            strain_ids = dict(connection.execute(text("SELECT code_norm, id FROM donor_strain")).all())
+            assert set(strain_ids) == {"ab", "tu"}
+            donors = {
+                row["id"]: dict(row)
+                for row in connection.execute(
+                    text("SELECT id, strain, preparation, strain_id FROM donor_cell_line")
+                ).mappings()
+            }
+            assert donors == {
+                donor["id"]: {**donor, "strain_id": strain_ids[donor["strain"].strip().lower()]}
+                for donor in legacy_donors
+            }
+            for migration in ("000029_historical_lot_donor.down.sql", "000028_donor_strains.down.sql"):
+                _execute_script(connection, (config.migrations_dir / migration).read_text(encoding="utf-8"))
+            assert {
+                row["id"]: dict(row)
+                for row in connection.execute(text("SELECT id, strain, preparation FROM donor_cell_line")).mappings()
+            } == {donor["id"]: donor for donor in legacy_donors}
         actor = repository.user_by_email("upgrade@ku.th")
         repository.invite_user("after-upgrade@example.org", actor, now)
         assert repository.user_by_email("after-upgrade@example.org")["role"] == "member"

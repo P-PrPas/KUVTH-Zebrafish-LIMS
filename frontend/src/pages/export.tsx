@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { type ApiItem, get, request } from "../api/client";
 import { ErrorMessage, Metric, ReportPanel, ReportTable } from "../components";
+import { donorBatchLabel } from "../donor-batch";
 import { analyticsFilters, type DashboardFilters, parseFilters, updateFilterURL, withFilters } from "../filters";
 import { notify } from "../notifications";
 import { formatBangkokDate, formatBangkokDateTime } from "../time";
@@ -57,7 +58,9 @@ function filterSummary(
           const display =
             key === "dateFrom" || key === "dateTo"
               ? formatBangkokDate(String(value))
-              : (item?.name ?? item?.code ?? item?.batchCode ?? value);
+              : key === "donorCellLineId"
+                ? donorBatchLabel(item, String(value))
+                : (item?.name ?? item?.code ?? item?.batchCode ?? value);
           return `${labels[key] ?? key}: ${display}`;
         })
         .join(" · ");

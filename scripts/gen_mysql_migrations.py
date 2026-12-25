@@ -87,6 +87,10 @@ def convert(sql: str, upgrade: bool) -> str:
         sql,
     )
     sql = sql.replace(
+        "ALTER TABLE donor_cell_line ALTER COLUMN strain_id SET NOT NULL;",
+        "ALTER TABLE donor_cell_line MODIFY strain_id CHAR(36) NOT NULL;",
+    )
+    sql = sql.replace(
         "ALTER TABLE injection_lot ALTER COLUMN activated_at DROP NOT NULL;",
         "ALTER TABLE injection_lot MODIFY activated_at DATETIME(3) NULL;",
     )

@@ -866,6 +866,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/donor-strains": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List donor strains */
+        get: operations["listDonorStrains"];
+        put?: never;
+        /** Create a donor strain */
+        post: operations["createDonorStrain"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/donor-cell-lines": {
         parameters: {
             query?: never;
@@ -991,6 +1009,25 @@ export interface paths {
         head?: never;
         /** Update or deactivate an operator */
         patch: operations["updateOperator"];
+        trace?: never;
+    };
+    "/donor-strains/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update or deactivate a donor strain */
+        patch: operations["updateDonorStrain"];
         trace?: never;
     };
     "/donor-cell-lines/{id}": {
@@ -2263,9 +2300,27 @@ export interface components {
             name?: string;
             active?: boolean;
         };
+        DonorStrain: {
+            /** Format: uuid */
+            id: string;
+            /** @example AB */
+            code: string;
+            active: boolean;
+        };
+        DonorStrainInput: {
+            code: string;
+        };
+        DonorStrainPatchInput: {
+            /** @description Only editable before the first batch is linked. */
+            code?: string;
+            /** @description Deactivate active batches before deactivating their strain. */
+            active?: boolean;
+        };
         DonorCellLine: {
             /** Format: uuid */
             id: string;
+            /** Format: uuid */
+            strainId: string;
             /** @example AB */
             strain: string;
             preparation: components["schemas"]["Preparation"];
@@ -2277,8 +2332,11 @@ export interface components {
             batchCode?: string | null;
             active: boolean;
         };
+        /** @description Prefer strainId. Legacy clients may supply strain to resolve or register a strain by code. */
         DonorCellLineInput: {
-            strain: string;
+            /** Format: uuid */
+            strainId?: string;
+            strain?: string;
             preparation: components["schemas"]["Preparation"];
             /** @enum {string} */
             preservation: "FRESH" | "CRYOPRESERVED" | "UNKNOWN";
@@ -2287,8 +2345,10 @@ export interface components {
             batchCode?: string | null;
             /** @default true */
             active: boolean;
-        };
+        } | unknown | unknown;
         DonorCellLinePatchInput: {
+            /** Format: uuid */
+            strainId?: string;
             strain?: string;
             preparation?: components["schemas"]["Preparation"];
             /** @enum {string|null} */
@@ -5191,6 +5251,65 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    listDonorStrains: {
+        parameters: {
+            query?: {
+                /** @description Include deactivated rows. Off by default so dropdowns stay clean (FR-111). */
+                includeInactive?: components["parameters"]["IncludeInactive"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Donor strains */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["DonorStrain"][];
+                    };
+                };
+            };
+        };
+    };
+    createDonorStrain: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Experimental operator associated with the recorded work. */
+                "X-Operator-Id": components["parameters"]["OperatorId"];
+                /** @description Stable per-device identifier generated on first use and kept in local storage. */
+                "X-Device-Id": components["parameters"]["DeviceId"];
+                /** @description Stable key for one logical mutation. Replays return the original result. */
+                "X-Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Account id for this write; must match the authenticated session. */
+                "X-Actor-User-Id": components["parameters"]["ActorUserId"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DonorStrainInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DonorStrain"];
+                };
+            };
+            409: components["responses"]["Conflict"];
+        };
+    };
     listDonorCellLines: {
         parameters: {
             query?: {
@@ -5576,6 +5695,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Operator"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    updateDonorStrain: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Experimental operator associated with the recorded work. */
+                "X-Operator-Id": components["parameters"]["OperatorId"];
+                /** @description Stable per-device identifier generated on first use and kept in local storage. */
+                "X-Device-Id": components["parameters"]["DeviceId"];
+                /** @description Stable key for one logical mutation. Replays return the original result. */
+                "X-Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Account id for this write; must match the authenticated session. */
+                "X-Actor-User-Id": components["parameters"]["ActorUserId"];
+            };
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DonorStrainPatchInput"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DonorStrain"];
                 };
             };
             404: components["responses"]["NotFound"];

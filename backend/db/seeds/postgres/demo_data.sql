@@ -91,14 +91,24 @@ SELECT batch_no,site_code,operator_name,group_code,strain,replicate_no,days_ago,
  CASE WHEN is_ongoing THEN 0 ELSE FLOOR(activated*.015*(1+modifier))::integer END
 FROM modeled;
 
+INSERT INTO donor_strain (id, code, created_at, updated_at)
+SELECT v.id, v.code, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00'
+FROM (VALUES
+    ('31000000-0000-7000-8000-000000000001', 'AB'),
+    ('31000000-0000-7000-8000-000000000002', 'TU'),
+    ('31000000-0000-7000-8000-000000000003', 'NHGRI')
+) AS v(id, code)
+ON CONFLICT (code_norm) DO NOTHING;
+
 WITH donors(donor_no,strain,group_code) AS (VALUES
  (1,'AB','Control'),(2,'AB','RK701'),(3,'TU','Control'),
  (4,'TU','RK701'),(5,'NHGRI','Control'),(6,'NHGRI','RK701')
 )
-INSERT INTO donor_cell_line (id,strain,preparation,batch_code,active,created_at,updated_at)
-SELECT CONCAT('54000000-0000-7000-8000-',LPAD(donor_no::text,12,'0')),strain,'DISSOCIATED',
+INSERT INTO donor_cell_line (id,strain_id,strain,preparation,batch_code,active,created_at,updated_at)
+SELECT CONCAT('54000000-0000-7000-8000-',LPAD(donor_no::text,12,'0')),s.id,s.code,'DISSOCIATED',
  CONCAT(strain,TO_CHAR((CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Bangkok')::date,'DDMMYY'),'_e48h_',LOWER(group_code)),
- TRUE,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM donors;
+ TRUE,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM donors
+JOIN donor_strain s ON s.code_norm = LOWER(TRIM(donors.strain));
 
 INSERT INTO recipient_egg_lot (id,breed,lot_date,label,active,created_at,updated_at)
 SELECT CONCAT('51000000-0000-7000-8000-',LPAD(batch_no::text,12,'0')),'TAB Taiwan',

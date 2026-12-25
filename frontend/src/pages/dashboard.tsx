@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { type ApiItem, get } from "../api/client";
 import { ErrorMessage, Icon, Metric, ReportPanel, ReportTable } from "../components";
+import { donorBatchLabel } from "../donor-batch";
 import { analyticsFilters, type DashboardFilters, filterQuery, parseFilters, withFilters } from "../filters";
 import { ResearchArtwork } from "../research-artwork";
 import { type AppText, type Page, text } from "../types";
@@ -255,7 +256,15 @@ function ScopeBar({ filters, options, reportMeta, thai, onClear, onEdit }: Scope
     batchId: options.batches,
   };
   const chips = Object.entries(filters).map(([key, value]) => {
-    const display = optionLists[key] ? masterLabel(optionLists[key], String(value), String(value)) : String(value);
+    const display =
+      key === "donorCellLineId"
+        ? donorBatchLabel(
+            options.donors.find((item) => item.id === value),
+            String(value),
+          )
+        : optionLists[key]
+          ? masterLabel(optionLists[key], String(value), String(value))
+          : String(value);
     return (
       <span className="scope-chip" key={key}>
         <strong>{labels[key] ?? key}</strong>
@@ -400,7 +409,7 @@ export function FilterBar({
               <option value="">{thai ? "ทุกสาย" : "All donors"}</option>
               {options.donors.map((item) => (
                 <option key={String(item.id)} value={String(item.id)}>
-                  {String(item.strain ?? item.batchCode)}
+                  {donorBatchLabel(item)}
                 </option>
               ))}
             </select>

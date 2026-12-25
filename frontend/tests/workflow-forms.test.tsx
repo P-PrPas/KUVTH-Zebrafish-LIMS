@@ -809,7 +809,13 @@ describe("lab workflow forms", () => {
   it("collects an audit reason when manually registering an older fish", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input);
-      if (path.endsWith("/donor-cell-lines")) return json({ items: [{ id: "donor-1", strain: "AB" }] });
+      if (path.endsWith("/donor-cell-lines"))
+        return json({
+          items: [
+            { id: "donor-1", strain: "AB", preparation: "CHUNKS", batchCode: "AB-01" },
+            { id: "donor-2", strain: "AB", preparation: "DISSOCIATED", batchCode: "AB-02" },
+          ],
+        });
       if (path.includes("/fish/roll-call")) return json({ items: [] });
       return json({ items: [] });
     });
@@ -843,6 +849,14 @@ describe("lab workflow forms", () => {
     const donor = Array.from(form.querySelectorAll("label"))
       .find((label) => label.textContent?.startsWith("Donor"))
       ?.querySelector("select") as HTMLSelectElement;
+    expect(
+      Array.from(donor.options)
+        .slice(1)
+        .map((option) => [option.value, option.textContent]),
+    ).toEqual([
+      ["donor-1", "AB · CHUNKS · AB-01"],
+      ["donor-2", "AB · DISSOCIATED · AB-02"],
+    ]);
     await act(async () => {
       setInput?.call(fishCode, "legacy-fish");
       fishCode.dispatchEvent(new Event("input", { bubbles: true }));

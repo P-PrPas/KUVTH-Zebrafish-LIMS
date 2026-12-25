@@ -131,7 +131,16 @@ class ImportCommits(ImportHistorical):
                         batch["siteId"],
                         group=batch["batchCode"],
                     )
-                    historical_lot = self._historical_lot(connection, job_id, experiment_id, now, lot["lotNo"])
+                    donor = working.entities["donor-cell-lines"][lot["donorCellLineId"]]
+                    historical_lot = self._historical_lot(
+                        connection,
+                        job_id,
+                        experiment_id,
+                        now,
+                        lot["lotNo"],
+                        donor=donor.get("batchCode") or donor["strain"],
+                        donor_cell_line_id=donor["id"],
+                    )
                     targets[record["v5_lot_record_id"]] = ("historical_lot", historical_lot)
                     count_rows = []
                     for count in record["v5_counts"]:

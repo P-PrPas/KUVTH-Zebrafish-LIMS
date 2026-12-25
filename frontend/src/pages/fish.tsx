@@ -2,6 +2,7 @@ import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, us
 import { type ApiItem, get } from "../api/client";
 import { cachedUser } from "../auth";
 import { Empty, ErrorMessage, RecordingOperator } from "../components";
+import { donorBatchLabel } from "../donor-batch";
 import { parseFilters, withFilters } from "../filters";
 import { notify } from "../notifications";
 import { putQueue, type QueuedWrite } from "../offline";
@@ -852,7 +853,7 @@ function ManualFishForm({
           <option value="">{thai ? "เลือกเซลล์ผู้ให้" : "Select donor cell"}</option>
           {masters["donor-cell-lines"].map((item) => (
             <option key={String(item.id)} value={String(item.id)}>
-              {String(item.strain ?? item.name ?? item.id)}
+              {donorBatchLabel(item)}
             </option>
           ))}
         </select>
